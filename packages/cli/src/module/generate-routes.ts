@@ -1,5 +1,6 @@
 import * as ts from 'typescript';
 import { ExtendedRoutesConfig } from '../cli';
+import { GenerationCache } from '../metadataGeneration/generationCache';
 import { MetadataGenerator } from '../metadataGeneration/metadataGenerator';
 import { Tsoa } from '@iffa/tsoa-runtime';
 import { DefaultRouteGenerator } from '../routeGeneration/defaultRouteGenerator';
@@ -18,7 +19,16 @@ export async function generateRoutes<Config extends ExtendedRoutesConfig>(
 ) {
   if (!metadata) {
     const tsconfigPath = MetadataGenerator.resolveTsconfigPath(routesConfig.entryFile);
-    metadata = new MetadataGenerator(routesConfig.entryFile, compilerOptions, ignorePaths, routesConfig.controllerPathGlobs, routesConfig.rootSecurity, defaultNumberType, tsconfigPath).Generate();
+    metadata = new MetadataGenerator(
+      routesConfig.entryFile,
+      compilerOptions,
+      ignorePaths,
+      routesConfig.controllerPathGlobs,
+      routesConfig.rootSecurity,
+      defaultNumberType,
+      tsconfigPath,
+      GenerationCache.open(routesConfig.entryFile, routesConfig.controllerPathGlobs),
+    ).Generate();
   }
 
   const routeGenerator = new DefaultRouteGenerator(metadata, routesConfig);

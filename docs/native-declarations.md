@@ -16,3 +16,18 @@ tsoa keeps reading the source of:
 - files with JSDoc on the keys of an object in an initializer, such as a zod schema, and files whose initializers build on one, since declarations drop the JSDoc
 
 The output can differ from a run without tsrs. Enum values and object keys can come out in another order, and an inferred return type can name an alias or expand it differently. Use tsrs everywhere you generate, so a project doesn't flip between the two. Without tsrs, or when tsrs fails, tsoa reads the sources. Set `TSOA_NATIVE=off` to turn it off.
+
+## Cache
+
+With tsrs installed, the CLI keeps declarations and metadata in `node_modules/.cache/tsoa` and repeats only the work that an edit can change. On an API with about 2000 routes, generating again after an edit to a method body takes 1 to 2 seconds where a full run takes 6.
+
+An edited file's declarations are emitted again. If they come out the same, nothing else is. If they differ, so are those of the files that can see them, which is the rule TypeScript's own incremental builds use. tsoa then compares everything the checker would read with the last run, and resolves types again only when something differs.
+
+These start over from nothing:
+
+- another version of tsoa, TypeScript or tsrs
+- other compiler options or tsoa settings that affect metadata
+- a source file added or removed
+- a change to a dependency's types, a `package.json` or a lockfile
+
+Set `TSOA_CACHE=off` to turn the cache off. Delete the directory to clear it. In CI it only helps when the job keeps `node_modules/.cache` between runs.

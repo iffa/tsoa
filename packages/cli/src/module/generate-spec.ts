@@ -1,6 +1,7 @@
 import * as ts from 'typescript';
 import * as YAML from 'yaml';
 import { ExtendedSpecConfig } from '../cli';
+import { GenerationCache } from '../metadataGeneration/generationCache';
 import { MetadataGenerator } from '../metadataGeneration/metadataGenerator';
 import { Tsoa, Swagger, Config } from '@iffa/tsoa-runtime';
 import { SpecGenerator3 } from '../swagger/specGenerator3';
@@ -27,7 +28,16 @@ export const generateSpec = async (
 ) => {
   if (!metadata) {
     const tsconfigPath = MetadataGenerator.resolveTsconfigPath(swaggerConfig.entryFile);
-    metadata = new MetadataGenerator(swaggerConfig.entryFile, compilerOptions, ignorePaths, swaggerConfig.controllerPathGlobs, swaggerConfig.rootSecurity, defaultNumberType, tsconfigPath).Generate();
+    metadata = new MetadataGenerator(
+      swaggerConfig.entryFile,
+      compilerOptions,
+      ignorePaths,
+      swaggerConfig.controllerPathGlobs,
+      swaggerConfig.rootSecurity,
+      defaultNumberType,
+      tsconfigPath,
+      GenerationCache.open(swaggerConfig.entryFile, swaggerConfig.controllerPathGlobs),
+    ).Generate();
   }
 
   let spec: Swagger.Spec;

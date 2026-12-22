@@ -56,6 +56,8 @@ export abstract class SpecGenerator {
     return this.getSwaggerType(type);
   }
 
+  private operationIdTemplate?: ReturnType<typeof handlebars.compile>;
+
   protected buildOperationIdTemplate(inlineTemplate: string) {
     handlebars.registerHelper('titleCase', (value: string) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : value));
     handlebars.registerHelper('replace', (subject: string, searchValue: string, withValue = '') => (subject ? subject.replace(searchValue, withValue) : subject));
@@ -63,7 +65,8 @@ export abstract class SpecGenerator {
   }
 
   protected getOperationId(controllerName: string, method: Tsoa.Method) {
-    return this.buildOperationIdTemplate(this.config.operationIdTemplate ?? '{{titleCase method.name}}')({
+    this.operationIdTemplate ??= this.buildOperationIdTemplate(this.config.operationIdTemplate ?? '{{titleCase method.name}}');
+    return this.operationIdTemplate({
       method,
       controllerName,
     });
