@@ -1,4 +1,5 @@
 import { assertNever, Tsoa } from '@iffa/tsoa-runtime';
+import { isDeepStrictEqual } from 'node:util';
 import * as ts from 'typescript';
 import { safeFromJson } from '../utils/jsonUtils';
 import { getDecorators, getNodeFirstDecoratorValue, isDecorator } from './../utils/decoratorUtils';
@@ -390,13 +391,17 @@ export class TypeResolver {
   }
 
   /**
-   * Whether a mapped property still has the type its declaration names, apart from an added `undefined`.
-   * The declared name then keeps what printing loses, such as an alias and its validators.
+   * Whether a mapped property still has the type its declaration writes, apart from an added `undefined`.
+   * The declared type then keeps what printing loses, such as an alias and its validators.
    * A generic instantiation keeps the printed type, which names it the same way.
    */
-  private keepsDeclaredType(declaration: ts.Declaration | undefined, mapped: ts.Type): declaration is (ts.PropertySignature | ts.PropertyDeclaration) & { type: ts.TypeReferenceNode } {
+  private keepsDeclaredType(declaration: ts.Declaration | undefined, mapped: ts.Type): declaration is (ts.PropertySignature | ts.PropertyDeclaration) & { type: ts.TypeNode } {
     const node = declaration && (ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration)) ? declaration.type : undefined;
-    if (!node || !ts.isTypeReferenceNode(node) || node.typeArguments) {
+    if (!node) {
+      return false;
+    }
+    const isName = ts.isTypeReferenceNode(node) && !node.typeArguments;
+    if (!isName && !this.containsPrimitiveAlias(node)) {
       return false;
     }
     const declared = this.current.typeChecker.getTypeFromTypeNode(node);
@@ -410,6 +415,44 @@ export class TypeResolver {
     return (
       declaredMembers.length === mappedMembers.length && declaredMembers.every(type => mappedMembers.includes(type)) && (!members(declared).some(isUndefined) || members(mapped).some(isUndefined))
     );
+  }
+
+  /**
+   * Whether an array, a union or an object literal names an alias of a primitive, which printing replaces with the
+   * primitive. False when a part only resolves in its declaration, such as a type parameter.
+   */
+  private containsPrimitiveAlias(written: ts.TypeNode): boolean {
+    const typeChecker = this.current.typeChecker;
+    let found = false;
+    const isReadable = (node: ts.TypeNode): boolean => {
+      if (ts.isArrayTypeNode(node)) {
+        return isReadable(node.elementType);
+      }
+      if (ts.isParenthesizedTypeNode(node) || (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword)) {
+        return isReadable(node.type);
+      }
+      if (ts.isUnionTypeNode(node)) {
+        // Without strictNullChecks the checker drops a written null.
+        const type = typeChecker.getTypeFromTypeNode(node);
+        const dropsNull =
+          node.types.some(member => ts.isLiteralTypeNode(member) && member.literal.kind === ts.SyntaxKind.NullKeyword) &&
+          !(type.isUnion() && type.types.some(member => this.hasFlag(member, ts.TypeFlags.Null)));
+        return !dropsNull && node.types.every(isReadable);
+      }
+      if (ts.isTypeLiteralNode(node)) {
+        return node.members.every(member => ts.isPropertySignature(member) && member.type && isReadable(member.type));
+      }
+      if (ts.isTypeReferenceNode(node)) {
+        const type = typeChecker.getTypeFromTypeNode(node);
+        if (node.typeArguments) {
+          return typeChecker.isArrayType(type) && node.typeArguments.every(isReadable);
+        }
+        found ||= (type.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)) !== 0 && (type.flags & ts.TypeFlags.EnumLike) === 0;
+        return !type.isTypeParameter();
+      }
+      return ts.isLiteralTypeNode(node) || ts.isToken(node);
+    };
+    return isReadable(written) && found;
   }
 
   /** A printed type literal has no JSDoc. The declaration the checker keeps for each property has it, e.g. a zod schema's object key. */
@@ -1338,16 +1381,7 @@ export class TypeResolver {
           if (referenceType.dataType === 'refEnum') {
             // since it doesn't have properties to iterate over, then we don't do anything with it
           } else if (referenceType.dataType === 'refAlias') {
-            let type: Tsoa.Type = referenceType;
-            while (type.dataType === 'refAlias') {
-              type = type.type;
-            }
-
-            if (type.dataType === 'refObject') {
-              properties = [...properties, ...type.properties];
-            } else if (type.dataType === 'nestedObjectLiteral') {
-              properties = [...properties, ...type.properties];
-            }
+            properties = [...properties, ...this.getInheritableProperties(referenceType)];
           } else if (referenceType.dataType === 'refObject') {
             (referenceType.properties || []).forEach(property => properties.push(property));
           } else {
@@ -1361,6 +1395,27 @@ export class TypeResolver {
     }
 
     return properties;
+  }
+
+  /** The properties an interface or class gets from a base. An intersection gives those of all its members. */
+  private getInheritableProperties(type: Tsoa.Type): Tsoa.Property[] {
+    switch (type.dataType) {
+      case 'refAlias':
+        return this.getInheritableProperties(type.type);
+      case 'refObject':
+      case 'nestedObjectLiteral':
+        return type.properties;
+      case 'intersection': {
+        const merged = new Map<string, Tsoa.Property>();
+        for (const property of type.types.flatMap(member => this.getInheritableProperties(member))) {
+          const other = merged.get(property.name);
+          merged.set(property.name, other ? intersectProperties(other, property) : property);
+        }
+        return [...merged.values()];
+      }
+      default:
+        return [];
+    }
   }
 
   public getNodeDescription(node: UsableDeclaration | ts.PropertyDeclaration | ts.PropertyAssignment | ts.ParameterDeclaration | ts.EnumDeclaration) {
@@ -1491,6 +1546,20 @@ export class TypeResolver {
     }
     return undefined;
   }
+}
+
+/** A property that two members of an intersection declare. A value has to match both types. */
+function intersectProperties(a: Tsoa.Property, b: Tsoa.Property): Tsoa.Property {
+  return {
+    ...a,
+    default: a.default === undefined ? b.default : a.default,
+    description: a.description ?? b.description,
+    example: a.example === undefined ? b.example : a.example,
+    format: a.format ?? b.format,
+    required: a.required || b.required,
+    type: isDeepStrictEqual(a.type, b.type) ? a.type : { dataType: 'intersection', types: [a.type, b.type] },
+    validators: { ...b.validators, ...a.validators },
+  };
 }
 
 /** An object type that every primitive satisfies: only optional properties and no signatures. */
