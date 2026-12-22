@@ -3666,6 +3666,18 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"tsoa-runtime-published@npm:@iffa/tsoa-runtime@7.1.4":
+  version: 7.1.4
+  resolution: "@iffa/tsoa-runtime@npm:7.1.4"
+  dependencies:
+    reflect-metadata: "npm:0.2.2"
+    validator: "npm:13.15.35"
+  peerDependencies:
+    express: ^5.2.1
+  checksum: 10c0/9a0344eb1fa0c6c5c42c6eba3779efe6e9c9519c1286182edb4d525ae5f3f4152a5d09eea07805a6e65a6d292b787878aa891bdba5964d426e413e4845e072a4
+  languageName: node
+  linkType: hard
+
 "tsoa-tests-esm@workspace:tests/esm":
   version: 0.0.0-use.local
   resolution: "tsoa-tests-esm@workspace:tests/esm"
@@ -3711,6 +3723,7 @@ __metadata:
     reflect-metadata: "npm:0.2.2"
     sinon: "npm:22.1.0"
     supertest: "npm:7.3.1"
+    tsoa-runtime-published: "npm:@iffa/tsoa-runtime@7.1.4"
     zod: "npm:4.6.5"
   languageName: unknown
   linkType: soft

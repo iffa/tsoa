@@ -10,3 +10,4 @@ yarn-error.log
 tsconfig.tsbuildinfo
 .typedoc
 .yarn/
+bench/.cache

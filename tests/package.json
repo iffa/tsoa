@@ -48,6 +48,7 @@
     "reflect-metadata": "0.2.2",
     "sinon": "22.1.0",
     "supertest": "7.3.1",
+    "tsoa-runtime-published": "npm:@iffa/tsoa-runtime@7.1.4",
     "zod": "4.6.5"
   },
   "repository": {

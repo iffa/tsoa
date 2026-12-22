@@ -4,7 +4,7 @@ import tseslint from 'typescript-eslint';
 import prettier from 'eslint-config-prettier';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**', '.yarn/**', '.claude/**', 'tests/fixtures/**/routes.ts', 'tests/esm/fixtures/**/routes.ts'] },
+  { ignores: ['**/dist/**', '**/node_modules/**', '.yarn/**', '.claude/**', 'bench/.cache/**', 'tests/fixtures/**/routes.ts', 'tests/esm/fixtures/**/routes.ts'] },
   eslint.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,
   prettier,
