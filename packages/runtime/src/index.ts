@@ -19,6 +19,7 @@ export * from './routeGeneration/templateHelpers';
 export { MissingCredentialsError, failureToReport, isAnonymousFallback } from './routeGeneration/security';
 export * from './routeGeneration/tsoa-route';
 export * from './routeGeneration/lazyModels';
+export * from './routeGeneration/routeIndex';
 export * from './utils/assertNever';
 export * from './swagger/swagger';
 export * from './config';
