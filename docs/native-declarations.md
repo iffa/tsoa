@@ -3,7 +3,7 @@
 Most of generation goes to TypeScript inferring types through function bodies. Install [tsrs](https://github.com/oxc-project/tsrs) next to tsoa and the CLI uses it automatically. tsrs writes declarations for the files your controllers' types reach, and tsoa reads those instead of the sources.
 
 ```bash
-yarn add -D tsrs@0.21.0-ts7.1.0-beta
+yarn add -D tsrs
 ```
 
 On a project with 267 controllers and 1712 routes, this took generation from 11.2s to 4.7s and peak memory from 2.0GB to 1.0GB.

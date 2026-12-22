@@ -342,15 +342,15 @@ __metadata:
     "@types/yargs": "npm:17.0.35"
     handlebars: "npm:4.7.10"
     merge-anything: "npm:6.0.9"
-    minimatch: "npm:10.2.6"
+    minimatch: "npm:11.0.21"
     ts-deepmerge: "npm:8.0.0"
-    tsrs: "npm:0.25.0-ts7.1.0-beta"
+    tsrs: "npm:7.1.0"
     typescript: "npm:@typescript/typescript6@6.0.2"
     validator: "npm:13.15.35"
     yaml: "npm:2.9.1"
     yargs: "npm:18.2.0"
   peerDependencies:
-    tsrs: ">=0.21.0-ts7.1.0-beta <1.0.0"
+    tsrs: ^7.1.0
   peerDependenciesMeta:
     tsrs:
       optional: true
@@ -390,6 +390,13 @@ __metadata:
   dependencies:
     minipass: "npm:^7.0.4"
   checksum: 10c0/c25b6dc1598790d5b55c0947a9b7d111cfa92594db5296c3b907e2f533c033666f692a3939eadac17b1c7c40d362d0b0635dc874cbfe3e70db7c2b07cc97a5d2
+  languageName: node
+  linkType: hard
+
+"@isaacs/nonrecursive-glob-match@npm:^1.1.8":
+  version: 1.1.9
+  resolution: "@isaacs/nonrecursive-glob-match@npm:1.1.9"
+  checksum: 10c0/4a1db545c06f23d07cfaf329c267cea1818f039096b869e5f85de978df7ebbc9eb59a268773586693f0b3c67330a3467e167277ccd7a178dabdcb3d4de5a54ba
   languageName: node
   linkType: hard
 
@@ -593,58 +600,58 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@tsrs/darwin-arm64@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/darwin-arm64@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/darwin-arm64@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/darwin-arm64@npm:7.1.0"
   conditions: os=darwin & cpu=arm64
   languageName: node
   linkType: hard
 
-"@tsrs/darwin-x64@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/darwin-x64@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/darwin-x64@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/darwin-x64@npm:7.1.0"
   conditions: os=darwin & cpu=x64
   languageName: node
   linkType: hard
 
-"@tsrs/linux-arm64-gnu@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/linux-arm64-gnu@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/linux-arm64-gnu@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/linux-arm64-gnu@npm:7.1.0"
   conditions: os=linux & cpu=arm64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@tsrs/linux-arm64-musl@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/linux-arm64-musl@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/linux-arm64-musl@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/linux-arm64-musl@npm:7.1.0"
   conditions: os=linux & cpu=arm64 & libc=musl
   languageName: node
   linkType: hard
 
-"@tsrs/linux-x64-gnu@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/linux-x64-gnu@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/linux-x64-gnu@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/linux-x64-gnu@npm:7.1.0"
   conditions: os=linux & cpu=x64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@tsrs/linux-x64-musl@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/linux-x64-musl@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/linux-x64-musl@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/linux-x64-musl@npm:7.1.0"
   conditions: os=linux & cpu=x64 & libc=musl
   languageName: node
   linkType: hard
 
-"@tsrs/win32-arm64@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/win32-arm64@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/win32-arm64@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/win32-arm64@npm:7.1.0"
   conditions: os=win32 & cpu=arm64
   languageName: node
   linkType: hard
 
-"@tsrs/win32-x64@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "@tsrs/win32-x64@npm:0.25.0-ts7.1.0-beta"
+"@tsrs/win32-x64@npm:7.1.0":
+  version: 7.1.0
+  resolution: "@tsrs/win32-x64@npm:7.1.0"
   conditions: os=win32 & cpu=x64
   languageName: node
   linkType: hard
@@ -1390,6 +1397,15 @@ __metadata:
     raw-body: "npm:^3.0.2"
     type-is: "npm:^2.1.0"
   checksum: 10c0/2a8fbbdc471b588338555a3e1a597d1eb0ad0c21cf20fdc3bac5d3f8d9c3a4b19b4163575ab852a43a5dfc0df7770ced5284f979e561f1a24c2f851ce89e695a
+  languageName: node
+  linkType: hard
+
+"brace-expansion@npm:^5.0.12":
+  version: 5.1.6
+  resolution: "brace-expansion@npm:5.1.6"
+  dependencies:
+    balanced-match: "npm:^4.0.2"
+  checksum: 10c0/853d067337ae8a971ef55c0883d7145b3eba1582fb673de8933ba6215868dfb1ba299081549a98e4d80a84efdb81bc5dfd4d6657c26892ffc59f3da8d6969314
   languageName: node
   linkType: hard
 
@@ -2717,7 +2733,17 @@ __metadata:
   languageName: node
   linkType: hard
 
-"minimatch@npm:10.2.6, minimatch@npm:^10.2.2, minimatch@npm:^10.2.4, minimatch@npm:^10.2.5":
+"minimatch@npm:11.0.21":
+  version: 11.0.21
+  resolution: "minimatch@npm:11.0.21"
+  dependencies:
+    "@isaacs/nonrecursive-glob-match": "npm:^1.1.8"
+    brace-expansion: "npm:^5.0.12"
+  checksum: 10c0/c4a486fc942231a6d7e5de37449db38bcbe850a4a9479ac73485095a303163b0f59494f008e17e8b46bfaa823279add13a430f0f8ad6492def3f8e7e4a48126e
+  languageName: node
+  linkType: hard
+
+"minimatch@npm:^10.2.2, minimatch@npm:^10.2.4, minimatch@npm:^10.2.5":
   version: 10.2.6
   resolution: "minimatch@npm:10.2.6"
   dependencies:
@@ -3689,18 +3715,18 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"tsrs@npm:0.25.0-ts7.1.0-beta":
-  version: 0.25.0-ts7.1.0-beta
-  resolution: "tsrs@npm:0.25.0-ts7.1.0-beta"
+"tsrs@npm:7.1.0":
+  version: 7.1.0
+  resolution: "tsrs@npm:7.1.0"
   dependencies:
-    "@tsrs/darwin-arm64": "npm:0.25.0-ts7.1.0-beta"
-    "@tsrs/darwin-x64": "npm:0.25.0-ts7.1.0-beta"
-    "@tsrs/linux-arm64-gnu": "npm:0.25.0-ts7.1.0-beta"
-    "@tsrs/linux-arm64-musl": "npm:0.25.0-ts7.1.0-beta"
-    "@tsrs/linux-x64-gnu": "npm:0.25.0-ts7.1.0-beta"
-    "@tsrs/linux-x64-musl": "npm:0.25.0-ts7.1.0-beta"
-    "@tsrs/win32-arm64": "npm:0.25.0-ts7.1.0-beta"
-    "@tsrs/win32-x64": "npm:0.25.0-ts7.1.0-beta"
+    "@tsrs/darwin-arm64": "npm:7.1.0"
+    "@tsrs/darwin-x64": "npm:7.1.0"
+    "@tsrs/linux-arm64-gnu": "npm:7.1.0"
+    "@tsrs/linux-arm64-musl": "npm:7.1.0"
+    "@tsrs/linux-x64-gnu": "npm:7.1.0"
+    "@tsrs/linux-x64-musl": "npm:7.1.0"
+    "@tsrs/win32-arm64": "npm:7.1.0"
+    "@tsrs/win32-x64": "npm:7.1.0"
   dependenciesMeta:
     "@tsrs/darwin-arm64":
       optional: true
@@ -3721,7 +3747,7 @@ __metadata:
   bin:
     tsrs: ./bin/tsrs
     tsrs-lint: ./bin/tsrs-lint
-  checksum: 10c0/19299569b64169ee72fe2b1c42b3317f02e0d84c05569050b72b027805cecb8d84b7268efc10adf41f2b7e03a5c2e44a5221614110d07e1a3eb61ddddfea91ec
+  checksum: 10c0/4bef98bb9bd5fd7f286f3a9149dd6df32bdeb3bb333fa530e5307352def7e59abde49bd519a6b7e1f0920b334626350606d82743df203410fd4b0e499ba0f74b
   languageName: node
   linkType: hard
 
