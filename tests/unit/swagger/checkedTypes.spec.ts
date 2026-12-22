@@ -1,6 +1,7 @@
 import { MetadataGenerator } from '@iffa/tsoa-cli/metadataGeneration/metadataGenerator';
+import { DefaultRouteGenerator } from '@iffa/tsoa-cli/routeGeneration/defaultRouteGenerator';
 import { SpecGenerator3 } from '@iffa/tsoa-cli/swagger/specGenerator3';
-import { Swagger } from '@iffa/tsoa-runtime';
+import { FieldErrors, Swagger, ValidationService } from '@iffa/tsoa-runtime';
 import { expect } from 'chai';
 import 'mocha';
 import { getDefaultExtendedOptions } from '../../fixtures/defaultOptions';
@@ -13,6 +14,13 @@ describe('Types the checker evaluates', () => {
   const resolve = (schema: Schema | undefined): Schema => (schema?.$ref ? resolve(schemas[schema.$ref.replace('#/components/schemas/', '')]) : schema!);
   const response = (path: string) => resolve(spec.paths[`/CheckedTypes/${path}`].get!.responses['200'].content!['application/json'].schema);
   const body = (path: string) => resolve(spec.paths[`/CheckedTypes/${path}`].post!.requestBody!.content['application/json'].schema);
+
+  const validate = (model: string, value: unknown) => {
+    const config = { entryFile: '', routesDir: '.', bodyCoercion: false, noImplicitAdditionalProperties: 'silently-remove-extras' as const };
+    const errors: FieldErrors = {};
+    const result = new ValidationService(new DefaultRouteGenerator(metadata, config).buildModels(), config).ValidateParam({ ref: model }, value, 'body', errors, true);
+    return { result, errors };
+  };
 
   it('resolves typeof a const object', () => {
     const config = response('TypeofConst');
@@ -40,6 +48,32 @@ describe('Types the checker evaluates', () => {
   it('keeps the alias of a property through Omit', () => {
     expect(response('Omit').properties!.id).to.deep.include({ $ref: '#/components/schemas/UUID' });
     expect(schemas.UUID).to.deep.include({ type: 'string', pattern: '^[0-9a-f-]{36}$' });
+  });
+
+  it('keeps an alias inside the type of a mapped property', () => {
+    const declared = body('Tagged');
+    for (const path of ['TaggedPartial', 'TaggedPick']) {
+      expect(body(path).properties, path).to.deep.equal(declared.properties);
+    }
+    expect(Object.keys(validate('TaggedPartial', { list: ['long'], nullable: 'long', nested: { tag: 'long' } }).errors)).to.have.members(['body.list.$0', 'body.nullable', 'body.nested.tag']);
+    expect(validate('TaggedPartial', { list: ['ok'], nullable: null }).errors).to.deep.equal({});
+  });
+
+  it('uses the mapped type of a property when it differs from the declared one', () => {
+    expect(body('TaggedStrings').properties!.list).to.deep.include({ type: 'array', items: { type: 'number', format: 'double' } });
+    expect(body('TaggedPage').properties!.items).to.deep.include({ type: 'array', items: { type: 'number', format: 'double' } });
+  });
+
+  it('inherits the properties of every member of an intersection', () => {
+    for (const path of ['ExtendsIntersection', 'ExtendsRenamedIntersection']) {
+      expect(body(path).properties, path).to.have.all.keys('results', 'note', 'active', 'firstName');
+      expect(body(path).required, path).to.have.members(['note', 'active', 'firstName']);
+    }
+    expect(body('ExtendsGenericIntersection').properties).to.have.all.keys('results', 'note', 'flag', 'firstName');
+
+    const value = { results: ['pass'], note: 'fine', active: true, firstName: 'Ada' };
+    expect(validate('ExtendsIntersection', value)).to.deep.equal({ result: value, errors: {} });
+    expect(Object.keys(validate('ExtendsIntersection', { ...value, note: 'too long' }).errors)).to.deep.equal(['body.note']);
   });
 
   it('resolves z.input and z.output, aliased or written inline', () => {

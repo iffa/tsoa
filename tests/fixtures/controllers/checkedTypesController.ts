@@ -33,6 +33,39 @@ export interface WithUuid {
   label: string;
 }
 
+/** @maxLength 3 */
+export type Tag = string;
+export interface Tagged {
+  list: Tag[];
+  readonlyList: readonly Tag[];
+  nullable: Tag | null;
+  nullableItems?: Array<Tag | null>;
+  nested: { tag: Tag };
+}
+export type TaggedPartial = Partial<Tagged>;
+export interface TaggedPage<T> {
+  items: T[];
+  tag: Tag | null;
+}
+
+interface Assessment {
+  results?: string[];
+  /** @maxLength 5 */
+  note?: string;
+}
+type Entity = Assessment & { active: boolean; note: string };
+type RenamedEntity = Entity;
+type Flagged<T> = T & { flag: number };
+export interface ExtendsIntersection extends Entity {
+  firstName: string;
+}
+export interface ExtendsRenamedIntersection extends RenamedEntity {
+  firstName: string;
+}
+export interface ExtendsGenericIntersection extends Flagged<Assessment> {
+  firstName: string;
+}
+
 const SignupSchema = z.object({
   /** Where the confirmation goes */
   email: z.string(),
@@ -91,6 +124,30 @@ export class CheckedTypesController {
   public async getOmit(): Promise<Omit<WithUuid, 'label'>> {
     return null as never;
   }
+
+  @Post('Tagged')
+  public async postTagged(@Body() body: Tagged): Promise<void> {}
+
+  @Post('TaggedPartial')
+  public async postTaggedPartial(@Body() body: TaggedPartial): Promise<void> {}
+
+  @Post('TaggedPick')
+  public async postTaggedPick(@Body() body: Pick<Tagged, keyof Tagged>): Promise<void> {}
+
+  @Post('TaggedStrings')
+  public async postTaggedStrings(@Body() body: { [K in keyof Tagged]: number[] }): Promise<void> {}
+
+  @Post('TaggedPage')
+  public async postTaggedPage(@Body() body: Partial<TaggedPage<number>>): Promise<void> {}
+
+  @Post('ExtendsIntersection')
+  public async postExtendsIntersection(@Body() body: ExtendsIntersection): Promise<void> {}
+
+  @Post('ExtendsRenamedIntersection')
+  public async postExtendsRenamedIntersection(@Body() body: ExtendsRenamedIntersection): Promise<void> {}
+
+  @Post('ExtendsGenericIntersection')
+  public async postExtendsGenericIntersection(@Body() body: ExtendsGenericIntersection): Promise<void> {}
 
   @Post('ZodInputOutput')
   public async postZodInputOutput(@Body() body: SignupInput): Promise<SignupOutput> {

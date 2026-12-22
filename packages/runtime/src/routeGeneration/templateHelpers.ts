@@ -158,6 +158,9 @@ function schemaReachesRef(models: TsoaRoute.Models, schema: TsoaRoute.PropertySc
   return children.some(child => schemaReachesRef(models, child, target, visited));
 }
 
+/** Strict ISO 8601 also covers forms such as `2021-W22-3` that Date reads as an invalid date. */
+const isParseableISO8601 = (value: string) => isISO8601(value, { strict: true }) && !Number.isNaN(Date.parse(value));
+
 const PROTOTYPE_KEY = '__proto__';
 
 function isBufferJson(value: unknown): value is { type: 'Buffer'; data: unknown } {
@@ -491,7 +494,7 @@ export class ValidationService {
   }
 
   public validateDate(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: DateValidator, parent = '') {
-    if (!this.hasCorrectJsType(value, 'string', isBodyParam) || !isISO8601(String(value), { strict: true })) {
+    if (!this.hasCorrectJsType(value, 'string', isBodyParam) || !isParseableISO8601(String(value))) {
       const message = validators && validators.isDate && validators.isDate.errorMsg ? validators.isDate.errorMsg : `invalid ISO 8601 date format, i.e. YYYY-MM-DD`;
       fieldErrors[parent + name] = {
         message,
@@ -528,7 +531,7 @@ export class ValidationService {
   }
 
   public validateDateTime(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: DateTimeValidator, parent = '') {
-    if (!this.hasCorrectJsType(value, 'string', isBodyParam) || !isISO8601(String(value), { strict: true })) {
+    if (!this.hasCorrectJsType(value, 'string', isBodyParam) || !isParseableISO8601(String(value))) {
       const message = validators && validators.isDateTime && validators.isDateTime.errorMsg ? validators.isDateTime.errorMsg : `invalid ISO 8601 datetime format, i.e. YYYY-MM-DDTHH:mm:ss`;
       fieldErrors[parent + name] = {
         message,
