@@ -1157,6 +1157,15 @@ describe('ValidationService', () => {
       expect(result).to.deep.equal(new Date(value));
     });
 
+    it('should reject ISO 8601 dates that Date cannot parse', () => {
+      for (const value of ['2021-W22-3', '2021-153', '20210602']) {
+        const error: FieldErrors = {};
+        const result = new ValidationService({}, { noImplicitAdditionalProperties: 'ignore', bodyCoercion: true }).validateDate('name', value, error, true, { minDate: { value: '2030-01-01' } });
+        expect(result, value).to.equal(undefined);
+        expect(error.name.message, value).to.equal('invalid ISO 8601 date format, i.e. YYYY-MM-DD');
+      }
+    });
+
     it('should invalid date format', () => {
       const name = 'name';
       const value = '2017-33-11';
@@ -1224,6 +1233,15 @@ describe('ValidationService', () => {
         },
       ).validateDateTime('name', value, {}, true);
       expect(result).to.deep.equal(new Date(value));
+    });
+
+    it('should reject ISO 8601 datetimes that Date cannot parse', () => {
+      for (const value of ['2021-W22-3', '20210602T101010']) {
+        const error: FieldErrors = {};
+        const result = new ValidationService({}, { noImplicitAdditionalProperties: 'ignore', bodyCoercion: true }).validateDateTime('name', value, error, true);
+        expect(result, value).to.equal(undefined);
+        expect(error.name.message, value).to.equal('invalid ISO 8601 datetime format, i.e. YYYY-MM-DDTHH:mm:ss');
+      }
     });
 
     it('should invalid datetime format', () => {
