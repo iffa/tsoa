@@ -1,0 +1,292 @@
+import type { Tsoa } from '@iffa/tsoa-runtime';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as v8 from 'node:v8';
+import * as ts from 'typescript';
+import { hashText, isOverlayable, type FileRecord, type NativeProject, type Overlay } from './nativeDeclarations';
+
+interface Result {
+  /** Hash of every text the checker read from the project. */
+  key: string;
+  /** The same, with line numbers. */
+  exactKey: string;
+  warnings: string[];
+  metadata: Tsoa.Metadata;
+}
+
+interface Environment {
+  /** Hash of the file system's word for the files, which is cheaper than their contents. */
+  stamp: string;
+  contents: string;
+}
+
+interface StoredRecord extends FileRecord {
+  stamp?: string;
+  /** Whether the file declares something that files see without importing it. */
+  global: boolean;
+}
+
+interface Stored {
+  environment: Environment;
+  records: Map<string, StoredRecord>;
+  result?: Result;
+}
+
+let shared = Buffer.allocUnsafe(1 << 20);
+
+/** Reads into memory that the next read uses again. Thousands of buffers would raise the run's peak memory. */
+function read(fileName: string) {
+  let descriptor: number;
+  try {
+    descriptor = fs.openSync(fileName, 'r');
+  } catch {
+    return undefined;
+  }
+  try {
+    let length = 0;
+    for (let count = -1; count !== 0; length += count) {
+      if (length === shared.length) {
+        shared = Buffer.concat([shared], shared.length * 2);
+      }
+      count = fs.readSync(descriptor, shared, length, shared.length - length, null);
+    }
+    return shared.subarray(0, length);
+  } catch {
+    return undefined;
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+/** Changes whenever the file does. No program can set a file's change time. */
+const stampOf = (fileName: string) => {
+  const stats = fs.statSync(fileName, { throwIfNoEntry: false });
+  return stats && `${stats.ino}:${stats.size}:${stats.ctimeMs}`;
+};
+
+const withAncestors = (directory: string): string[] => {
+  const parent = path.dirname(directory);
+  return parent === directory ? [directory] : [directory, ...withAncestors(parent)];
+};
+
+/** Package managers rewrite one of these when they change what is installed. */
+const INSTALL_STATE = [
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+  '.pnp.cjs',
+  'node_modules/.package-lock.json',
+  'node_modules/.modules.yaml',
+  'node_modules/.yarn-state.yml',
+];
+
+/** The files that generation depends on besides the project's own. Some may not exist. */
+function environmentFiles(fileNames: readonly string[]) {
+  const installed = new Set<string>();
+  const own = new Set<string>();
+  const addWithAncestors = (directory: string) => {
+    if (!own.has(directory)) {
+      own.add(directory);
+      addWithAncestors(path.dirname(directory));
+    }
+  };
+  addWithAncestors(process.cwd());
+  for (const fileName of fileNames) {
+    const [dependency] = /^.*\/node_modules\/(?:@[^/]+\/)?[^/]+/.exec(fileName) ?? [];
+    if (dependency) {
+      installed.add(dependency);
+    } else {
+      // The compiler's names have forward slashes on Windows too.
+      addWithAncestors(path.normalize(path.dirname(fileName)));
+    }
+  }
+  const generator = path.dirname(fileURLToPath(import.meta.url));
+  return [
+    ...fileNames.filter(fileName => !isOverlayable(fileName)),
+    ...[...installed, ...own].map(directory => path.join(directory, 'package.json')),
+    ...withAncestors(process.cwd()).flatMap(directory => INSTALL_STATE.map(name => path.join(directory, name))),
+    ...fs
+      .readdirSync(generator)
+      .filter(name => name.endsWith('.js'))
+      .map(name => path.join(generator, name)),
+  ];
+}
+
+const declaresGlobals = (text: string) => !/^\s*(import|export)\b/m.test(text) || /\bdeclare\s+(global|module)\b|^\s*\/\/\/\s*<reference/m.test(text);
+
+/**
+ * Drops the declarations that an edit may have changed and emits them again. A file's declarations depend
+ * on its own text and on the declarations it can see: those of its imports, and what they import in turn.
+ * An edit that leaves a file's own declarations the same therefore stops there, as in TypeScript's
+ * incremental builds.
+ */
+function refresh(project: NativeProject, records: ReadonlyMap<string, StoredRecord>, edited: readonly string[], previous: ReadonlyMap<string, StoredRecord>) {
+  const signatures = new Map([...previous].flatMap(([fileName, { declared }]) => (declared ? [[fileName, declared.signature] as const] : [])));
+  const emitted = new Set<string>();
+  let importers: Map<string, string[]> | undefined;
+
+  const invert = (importsOf: (fileName: string) => readonly string[]) => {
+    const inverted = new Map<string, string[]>();
+    for (const fileName of project.records.keys()) {
+      for (const imported of importsOf(fileName)) {
+        const list = inverted.get(imported);
+        if (list) {
+          list.push(fileName);
+        } else {
+          inverted.set(imported, [fileName]);
+        }
+      }
+    }
+    return inverted;
+  };
+
+  let pending = [...edited];
+  while (pending.length > 0) {
+    pending.forEach(fileName => {
+      emitted.add(fileName);
+      project.record(fileName).declared = undefined;
+    });
+    project.declare(pending);
+    const changed = pending.filter(fileName => signatures.get(fileName) !== project.record(fileName).declared?.signature);
+    if (changed.length === 0) {
+      return;
+    }
+    const outdated = new Set<string>();
+    const reachesEveryFile = changed.some(fileName => records.get(fileName)?.global || previous.get(fileName)?.global);
+    if (!reachesEveryFile) {
+      importers ??= invert(fileName => project.importsOf(fileName));
+      const seenBy = invert(fileName => project.record(fileName).declared?.imports ?? project.importsOf(fileName));
+      const visible = new Set(changed);
+      for (const fileName of visible) {
+        seenBy.get(fileName)?.forEach(importer => visible.add(importer));
+        importers.get(fileName)?.forEach(importer => outdated.add(importer));
+      }
+    }
+    pending = [...outdated].filter(fileName => signatures.has(fileName) && !emitted.has(fileName));
+    if (reachesEveryFile || pending.length > signatures.size / 4) {
+      // The walk emits again what it still needs, in fewer calls than this would.
+      signatures.forEach((_signature, fileName) => (project.record(fileName).declared = undefined));
+      return;
+    }
+  }
+}
+
+/** Keeps declarations and metadata on disk, so a run only repeats the work that an edit can change. */
+export class GenerationCache {
+  private readonly started = Date.now();
+  private records: Stored['records'] = new Map();
+  private environment?: Environment;
+  private environmentFiles: string[] = [];
+  private result?: Result;
+  private current?: Pick<Result, 'key' | 'exactKey'>;
+  private dirty = true;
+
+  constructor(private readonly file: string) {}
+
+  /** The cache of the project in the working directory, or undefined without a node_modules to keep it in. */
+  static open(...entry: unknown[]): GenerationCache | undefined {
+    const modules = withAncestors(process.cwd())
+      .map(directory => path.join(directory, 'node_modules'))
+      .find(directory => fs.existsSync(directory));
+    return modules && process.env.TSOA_CACHE !== 'off' ? new GenerationCache(path.join(modules, '.cache', 'tsoa', hashText(JSON.stringify([process.cwd(), entry])))) : undefined;
+  }
+
+  /** Restores the declarations that are still right for the project's files. */
+  restore(project: NativeProject, settings: unknown) {
+    const stored = this.load();
+    this.environmentFiles = environmentFiles(project.fileNames);
+    const hashEnvironment = (describe: (fileName: string) => unknown) => hashText(JSON.stringify([ts.version, settings, project.fileNames, this.environmentFiles.map(describe)]));
+    const stamp = hashEnvironment(stampOf);
+    this.environment =
+      stored?.environment.stamp === stamp
+        ? stored.environment
+        : {
+            stamp,
+            contents: hashEnvironment(fileName => {
+              const content = read(fileName);
+              return content && hashText(content);
+            }),
+          };
+    const previous: Stored['records'] = stored?.environment.contents === this.environment.contents ? stored.records : new Map();
+    this.result = previous.size > 0 ? stored?.result : undefined;
+    this.dirty = this.environment !== stored?.environment;
+
+    const records: Stored['records'] = new Map();
+    const edited: string[] = [];
+    for (const fileName of project.fileNames.filter(isOverlayable)) {
+      const stamp = stampOf(fileName);
+      let record = previous.get(fileName);
+      if (!record || record.stamp !== stamp) {
+        this.dirty = true;
+        const source = read(fileName) ?? Buffer.alloc(0);
+        const hash = hashText(source);
+        if (record?.hash === hash) {
+          record.stamp = stamp;
+        } else {
+          edited.push(fileName);
+          record = { hash, stamp, global: declaresGlobals(source.toString()) };
+        }
+      }
+      records.set(fileName, record);
+      project.records.set(fileName, record);
+    }
+    this.records = records;
+    if (previous.size > 0 && edited.length > 0) {
+      refresh(project, records, edited, previous);
+    }
+  }
+
+  /** The metadata of the last run, when the checker would read the same texts again. */
+  metadata(project: NativeProject, overlay: Overlay): Tsoa.Metadata | undefined {
+    const files = [...overlay.keys()].sort();
+    const keyOf = (hash: (fileName: string) => string) => hashText(files.map(fileName => `${fileName}\0${hash(fileName)}`).join('\n'));
+    this.current = {
+      key: keyOf(fileName => overlay.get(fileName)?.outline ?? project.record(fileName).hash),
+      exactKey: keyOf(fileName => overlay.get(fileName)?.hash ?? project.record(fileName).hash),
+    };
+    const { result, current } = this;
+    const moved = result?.exactKey !== current.exactKey;
+    // A warning names a line, so it's only right for the same lines.
+    if (!result || result.key !== current.key || (moved && result.warnings.length > 0)) {
+      return undefined;
+    }
+    result.warnings.forEach(warning => console.warn(warning));
+    if (moved) {
+      result.metadata.controllers.forEach(controller => controller.methods.forEach(method => delete method.sourceLine));
+    }
+    return result.metadata;
+  }
+
+  /** Stores the run's work. Pass no metadata when the stored one still applies. */
+  save(project: NativeProject, fresh?: Pick<Result, 'metadata' | 'warnings'>) {
+    if ((!this.dirty && !fresh) || !this.current || !this.environment) {
+      return;
+    }
+    // A file that changed during the run may have been read before and after the change. Some clocks for change times lag a little.
+    const isSettled = (fileName: string) => (fs.statSync(fileName, { throwIfNoEntry: false })?.ctimeMs ?? 0) < this.started - 20;
+    if (project.readsUnknownFiles || ![...project.fileNames, ...this.environmentFiles].every(isSettled)) {
+      return;
+    }
+    const stored: Stored = { environment: this.environment, records: this.records, result: fresh ? { ...this.current, ...fresh } : this.result };
+    const temporary = `${this.file}.${process.pid}`;
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.writeFileSync(temporary, v8.serialize(stored));
+      fs.renameSync(temporary, this.file);
+    } catch {
+      fs.rmSync(temporary, { force: true });
+    }
+  }
+
+  private load(): Stored | undefined {
+    try {
+      return v8.deserialize(fs.readFileSync(this.file)) as Stored;
+    } catch {
+      return undefined;
+    }
+  }
+}
