@@ -1,6 +1,7 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "noUnusedLocals": false,
     "noImplicitAny": false,
     "noImplicitReturns": false,
