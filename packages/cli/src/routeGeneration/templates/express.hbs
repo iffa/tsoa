@@ -2,8 +2,10 @@
 /* tslint:disable */
 /* eslint-disable */
 // WARNING: This file was auto-generated with tsoa. Please do not modify it. Re-run tsoa to re-generate this file: https://github.com/iffa/tsoa
+{{#if useSecurity}}
 import type { TsoaRoute } from '@iffa/tsoa-runtime';
-import {  fetchMiddlewares, ExpressTemplateService{{#if useSecurity}}, failureToReport, isAnonymousFallback{{/if}} } from '@iffa/tsoa-runtime';
+{{/if}}
+import { fetchMiddlewares, lazyModels, ExpressTemplateService{{#if useSecurity}}, failureToReport, isAnonymousFallback{{/if}} } from '@iffa/tsoa-runtime';
 {{#each controllers}}
 import { {{name}} } from '{{modulePath}}';
 {{/each}}
@@ -21,29 +23,11 @@ const expressAuthenticationRecasted = expressAuthentication as (req: ExRequest, 
 {{/if}}
 
 
-const models: TsoaRoute.Models = {
+const models = lazyModels({
     {{#each models}}
-    "{{@key}}": {
-        {{#if enums}}
-        "dataType": "refEnum",
-        "enums": {{{json enums}}},
-        {{/if}}
-        {{#if properties}}
-        "dataType": "refObject",
-        "properties": {
-            {{#each properties}}
-            "{{@key}}": {{{json this}}},
-            {{/each}}
-        },
-        "additionalProperties": {{{json additionalProperties}}},
-        {{/if}}
-        {{#if type}}
-        "dataType": "refAlias",
-        "type": {{{json type}}},
-        {{/if}}
-    },
+    {{{asciiJson @key}}}: {{{jsonString this}}},
     {{/each}}
-};
+});
 const templateService = new ExpressTemplateService(models, {{{ json minimalSwaggerConfig}}});
 
 
@@ -67,11 +51,6 @@ export function RegisterRoutes(app: Router) {
 
     
     {{#each routes}}
-        const args{{controllerName}}_{{name}}: Record<string, TsoaRoute.ParameterSchema> = {
-            {{#each parameters}}
-                {{@key}}: {{{json this}}},
-            {{/each}}
-        };
         app.{{method}}('{{fullPath}}',
             {{#if security.length}}
             authenticateMiddleware({{json security}}),
@@ -88,30 +67,10 @@ export function RegisterRoutes(app: Router) {
                 {{/each}}
             ]),
             {{/if}}
-            ...(fetchMiddlewares<RequestHandler>({{controllerName}})),
-            ...(fetchMiddlewares<RequestHandler>({{controllerName}}.prototype.{{name}})),
-
-            async function {{controllerName}}_{{name}}(request: ExRequest, response: ExResponse, next: any) {
-
-
-            let validatedArgs: any[] = [];
-            try {
-                validatedArgs = templateService.getValidatedArgs({ args: args{{controllerName}}_{{name}}, request, response });
-
-                const controller = new {{controllerName}}();
-
-              await templateService.apiHandler({
-                methodName: '{{name}}',
-                controller,
-                response,
-                next,
-                validatedArgs,
-                successStatus: {{successStatus}},
-              });
-            } catch (err) {
-                return next(err);
-            }
-        });
+            ...fetchMiddlewares<RequestHandler>({{controllerName}}),
+            ...fetchMiddlewares<RequestHandler>({{controllerName}}.prototype.{{name}}),
+            templateService.createHandler({{controllerName}}, '{{name}}', {{successStatus}}, {{{jsonString parameters}}}),
+        );
     {{/each}}
 
 
