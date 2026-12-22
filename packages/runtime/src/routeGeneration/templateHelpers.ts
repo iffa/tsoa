@@ -81,17 +81,18 @@ function hasFieldErrors(fieldErrors: FieldErrors): boolean {
   return false;
 }
 
-/** How many fields failed, without building the array of keys to count them. */
-function countFieldErrors(fieldErrors: FieldErrors): number {
-  let count = 0;
+/**
+ * How many fields have failed. A value is invalid when this rises while it is validated. A branch that
+ * collects its own errors sets this back, because its failures aren't the surrounding value's.
+ */
+let failures = 0;
 
-  for (const key in fieldErrors) {
-    if (Object.prototype.hasOwnProperty.call(fieldErrors, key)) {
-      count++;
-    }
+/** A second error for the same field replaces the first and is no new failure. */
+function addFieldError(fieldErrors: FieldErrors, field: string, error: FieldErrors[string]) {
+  if (!Object.hasOwn(fieldErrors, field)) {
+    failures++;
   }
-
-  return count;
+  fieldErrors[field] = error;
 }
 
 /**
@@ -214,10 +215,10 @@ export class ValidationService {
             }
           });
         }
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message,
           value,
-        };
+        });
         return;
       } else {
         return value;
@@ -254,7 +255,7 @@ export class ValidationService {
       case 'undefined':
         return this.validateUndefined(name, value, fieldErrors, parent);
       case 'never':
-        fieldErrors[parent + name] = { message: 'value is not allowed', value };
+        addFieldError(fieldErrors, parent + name, { message: 'value is not allowed', value });
         return;
       case 'any':
         return value;
@@ -271,7 +272,7 @@ export class ValidationService {
           }
 
           if (!this.refRecursionGuard.enter(value, property.ref)) {
-            fieldErrors[parent + name] = { message: `circular reference to '${property.ref}' cannot be validated` };
+            addFieldError(fieldErrors, parent + name, { message: `circular reference to '${property.ref}' cannot be validated` });
             return;
           }
 
@@ -299,14 +300,14 @@ export class ValidationService {
     parent: string,
   ) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: `invalid object`,
         value,
-      };
+      });
       return;
     }
 
-    const previousErrors = countFieldErrors(fieldErrors);
+    const start = failures;
 
     if (!nestedProperties) {
       throw new Error(
@@ -327,10 +328,10 @@ export class ValidationService {
           });
         }
         if (propHandling === 'throw-on-extras') {
-          fieldErrors[parent + name] = {
+          addFieldError(fieldErrors, parent + name, {
             message: `"${excessProps.join(',')}" is an excess property and therefore is not allowed`,
-            value: excessProps.reduce((acc, propName) => ({ [propName]: value[propName], ...acc }), {}),
-          };
+            value: Object.fromEntries(excessProps.toReversed().map(propName => [propName, value[propName]])),
+          });
         }
       }
     }
@@ -358,7 +359,7 @@ export class ValidationService {
       });
     }
 
-    if (countFieldErrors(fieldErrors) > previousErrors) {
+    if (failures > start) {
       return;
     }
 
@@ -399,10 +400,10 @@ export class ValidationService {
           message = validators.isLong.errorMsg;
         }
       }
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message,
         value,
-      };
+      });
       return;
     }
 
@@ -413,10 +414,10 @@ export class ValidationService {
 
     const brokenBound = this.checkNumberBounds(numberValue, validators);
     if (brokenBound !== undefined) {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: brokenBound,
         value,
-      };
+      });
       return;
     }
 
@@ -436,10 +437,10 @@ export class ValidationService {
           message = validators.isDouble.errorMsg;
         }
       }
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message,
         value,
-      };
+      });
       return;
     }
 
@@ -450,10 +451,10 @@ export class ValidationService {
 
     const brokenBound = this.checkNumberBounds(numberValue, validators);
     if (brokenBound !== undefined) {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: brokenBound,
         value,
-      };
+      });
       return;
     }
 
@@ -469,10 +470,10 @@ export class ValidationService {
     isBodyParam = false,
   ): string | number | boolean | null | undefined {
     if (!members || members.length === 0) {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: 'no member',
         value,
-      };
+      });
       return;
     }
 
@@ -483,10 +484,10 @@ export class ValidationService {
 
     if (enumMatchIndex === -1) {
       const membersInQuotes = members.map(member => (typeof member === 'string' ? `'${member}'` : String(member)));
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: `should be one of the following; [${membersInQuotes.join(',')}]`,
         value,
-      };
+      });
       return;
     }
 
@@ -496,10 +497,10 @@ export class ValidationService {
   public validateDate(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: DateValidator, parent = '') {
     if (!this.hasCorrectJsType(value, 'string', isBodyParam) || !isParseableISO8601(String(value))) {
       const message = validators && validators.isDate && validators.isDate.errorMsg ? validators.isDate.errorMsg : `invalid ISO 8601 date format, i.e. YYYY-MM-DD`;
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message,
         value,
-      };
+      });
       return;
     }
 
@@ -510,20 +511,20 @@ export class ValidationService {
     if (validators.minDate && validators.minDate.value) {
       const minDate = new Date(validators.minDate.value);
       if (minDate.getTime() > dateValue.getTime()) {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: validators.minDate.errorMsg || `minDate '${validators.minDate.value}'`,
           value,
-        };
+        });
         return;
       }
     }
     if (validators.maxDate && validators.maxDate.value) {
       const maxDate = new Date(validators.maxDate.value);
       if (maxDate.getTime() < dateValue.getTime()) {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: validators.maxDate.errorMsg || `maxDate '${validators.maxDate.value}'`,
           value,
-        };
+        });
         return;
       }
     }
@@ -533,10 +534,10 @@ export class ValidationService {
   public validateDateTime(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: DateTimeValidator, parent = '') {
     if (!this.hasCorrectJsType(value, 'string', isBodyParam) || !isParseableISO8601(String(value))) {
       const message = validators && validators.isDateTime && validators.isDateTime.errorMsg ? validators.isDateTime.errorMsg : `invalid ISO 8601 datetime format, i.e. YYYY-MM-DDTHH:mm:ss`;
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message,
         value,
-      };
+      });
       return;
     }
 
@@ -547,20 +548,20 @@ export class ValidationService {
     if (validators.minDate && validators.minDate.value) {
       const minDate = new Date(validators.minDate.value);
       if (minDate.getTime() > datetimeValue.getTime()) {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: validators.minDate.errorMsg || `minDate '${validators.minDate.value}'`,
           value,
-        };
+        });
         return;
       }
     }
     if (validators.maxDate && validators.maxDate.value) {
       const maxDate = new Date(validators.maxDate.value);
       if (maxDate.getTime() < datetimeValue.getTime()) {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: validators.maxDate.errorMsg || `maxDate '${validators.maxDate.value}'`,
           value,
-        };
+        });
         return;
       }
     }
@@ -570,10 +571,10 @@ export class ValidationService {
   public validateString(name: string, value: any, fieldErrors: FieldErrors, validators?: StringValidator, parent = '') {
     if (typeof value !== 'string') {
       const message = validators && validators.isString && validators.isString.errorMsg ? validators.isString.errorMsg : `invalid string value`;
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message,
         value,
-      };
+      });
       return;
     }
 
@@ -583,28 +584,28 @@ export class ValidationService {
     }
     if (validators.minLength && validators.minLength.value !== undefined) {
       if (validators.minLength.value > stringValue.length) {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: validators.minLength.errorMsg || `minLength ${validators.minLength.value}`,
           value,
-        };
+        });
         return;
       }
     }
     if (validators.maxLength && validators.maxLength.value !== undefined) {
       if (validators.maxLength.value < stringValue.length) {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: validators.maxLength.errorMsg || `maxLength ${validators.maxLength.value}`,
           value,
-        };
+        });
         return;
       }
     }
     if (validators.pattern && validators.pattern.value) {
       if (!matches(String(stringValue), validators.pattern.value)) {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: validators.pattern.errorMsg || `Not match in '${validators.pattern.value}'`,
           value,
-        };
+        });
         return;
       }
     }
@@ -626,10 +627,10 @@ export class ValidationService {
     }
 
     const message = validators && validators.isBoolean && validators.isBoolean.errorMsg ? validators.isBoolean.errorMsg : `invalid boolean value`;
-    fieldErrors[parent + name] = {
+    addFieldError(fieldErrors, parent + name, {
       message,
       value,
-    };
+    });
     return;
   }
 
@@ -639,55 +640,55 @@ export class ValidationService {
     }
 
     const message = 'invalid undefined value';
-    fieldErrors[parent + name] = {
+    addFieldError(fieldErrors, parent + name, {
       message,
       value,
-    };
+    });
     return;
   }
 
   public validateArray(name: string, value: any[], fieldErrors: FieldErrors, isBodyParam: boolean, schema?: TsoaRoute.PropertySchema, validators?: ArrayValidator, parent = '') {
     if ((isBodyParam && this.config.bodyCoercion === false && !Array.isArray(value)) || !schema || value === undefined) {
       const message = validators && validators.isArray && validators.isArray.errorMsg ? validators.isArray.errorMsg : `invalid array`;
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message,
         value,
-      };
+      });
       return;
     }
 
     // Counted before the elements are validated, so an oversized array is rejected without processing it.
     const itemCount = Array.isArray(value) ? value.length : 1;
     if (validators?.minItems?.value !== undefined && validators.minItems.value > itemCount) {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: validators.minItems.errorMsg || `minItems ${validators.minItems.value}`,
         value,
-      };
+      });
       return;
     }
     if (validators?.maxItems?.value !== undefined && validators.maxItems.value < itemCount) {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: validators.maxItems.errorMsg || `maxItems ${validators.maxItems.value}`,
         value,
-      };
+      });
       return;
     }
 
-    const previousErrors = countFieldErrors(fieldErrors);
+    const start = failures;
     const childPath = parent + name + '.';
     const arrayValue: unknown[] = Array.isArray(value)
       ? value.map((elementValue, index) => this.ValidateParam(schema, elementValue, `$${index}`, fieldErrors, isBodyParam, childPath))
       : [this.ValidateParam(schema, value, '$0', fieldErrors, isBodyParam, childPath)];
 
-    if (countFieldErrors(fieldErrors) > previousErrors) {
+    if (failures > start) {
       return;
     }
 
     if (validators?.uniqueItems && hasDuplicateItems(arrayValue)) {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: validators.uniqueItems.errorMsg || `required unique array`,
         value,
-      };
+      });
       return;
     }
     return arrayValue;
@@ -699,26 +700,26 @@ export class ValidationService {
       throw new Error('internal tsoa error: the generated metadata of a tuple has no item schemas. Please file an issue with tsoa at https://github.com/iffa/tsoa/issues');
     }
     if (value === undefined || (isBodyParam && this.config.bodyCoercion === false && !Array.isArray(value))) {
-      fieldErrors[parent + name] = { message: 'invalid array', value };
+      addFieldError(fieldErrors, parent + name, { message: 'invalid array', value });
       return;
     }
 
     const items: unknown[] = Array.isArray(value) ? value : [value];
     const minItems = tuple.minItems ?? tuple.items.length;
     if (items.length < minItems) {
-      fieldErrors[parent + name] = { message: `minItems ${minItems}`, value };
+      addFieldError(fieldErrors, parent + name, { message: `minItems ${minItems}`, value });
       return;
     }
     if (!tuple.rest && items.length > tuple.items.length) {
-      fieldErrors[parent + name] = { message: `maxItems ${tuple.items.length}`, value };
+      addFieldError(fieldErrors, parent + name, { message: `maxItems ${tuple.items.length}`, value });
       return;
     }
 
-    const previousErrors = countFieldErrors(fieldErrors);
+    const start = failures;
     const childPath = parent + name + '.';
     const validated: unknown[] = items.map((item, index) => this.ValidateParam(tuple.items[index] ?? tuple.rest!, item, `$${index}`, fieldErrors, isBodyParam, childPath));
 
-    return countFieldErrors(fieldErrors) > previousErrors ? undefined : validated;
+    return failures > start ? undefined : validated;
   }
 
   public validateBuffer(name: string, value: unknown, fieldErrors: FieldErrors, parent = '') {
@@ -730,10 +731,10 @@ export class ValidationService {
     if (isByteArray(bytes)) {
       return Buffer.from(bytes);
     }
-    fieldErrors[parent + name] = {
+    addFieldError(fieldErrors, parent + name, {
       message: 'invalid buffer value',
       value,
-    };
+    });
     return;
   }
 
@@ -762,7 +763,7 @@ export class ValidationService {
       // Every member requires the tag, so the tag alone decides the member, or the error.
       const tag = Object.hasOwn(value, discriminator.name) ? value[discriminator.name] : undefined;
       if (tag === undefined) {
-        fieldErrors[parent + name + '.' + discriminator.name] = { message: `'${discriminator.name}' is required` };
+        addFieldError(fieldErrors, parent + name + '.' + discriminator.name, { message: `'${discriminator.name}' is required` });
         return;
       }
       let selected = discriminator.members.get(tag);
@@ -784,7 +785,9 @@ export class ValidationService {
       // Clean value if it's not undefined or use undefined directly if it's undefined.
       // Value can be undefined if undefined is allowed datatype of the union
       const validateableValue = value !== undefined ? this.cloneForBranch(value) : value;
+      const start = failures;
       const cleanValue = this.ValidateParam(withUnionValidators(subSchema), validateableValue, name, subFieldError, isBodyParam, parent);
+      failures = start;
       subFieldErrors.push(subFieldError);
 
       if (hasFieldErrors(subFieldError)) {
@@ -929,9 +932,11 @@ export class ValidationService {
 
     subSchemas.forEach(subSchema => {
       const subFieldError: FieldErrors = {};
+      const start = failures;
       const cleanValue = this.createChildValidationService({
         noImplicitAdditionalProperties: 'silently-remove-extras',
       }).ValidateParam(subSchema, this.cloneForBranch(value), name, subFieldError, isBodyParam, parent);
+      failures = start;
       cleanValues = {
         ...cleanValues,
         ...cleanValue,
@@ -950,6 +955,7 @@ export class ValidationService {
 
     const getRequiredPropError = (schema: TsoaRoute.ModelSchema) => {
       const requiredPropError = {};
+      const start = failures;
       this.createChildValidationService({
         noImplicitAdditionalProperties: 'ignore',
       }).validateModel({
@@ -959,6 +965,7 @@ export class ValidationService {
         fieldErrors: requiredPropError,
         isBodyParam,
       });
+      failures = start;
       return requiredPropError;
     };
 
@@ -972,10 +979,10 @@ export class ValidationService {
       if (schemasWithRequiredProps.length > 0) {
         return cleanValues;
       } else {
-        fieldErrors[parent + name] = {
+        addFieldError(fieldErrors, parent + name, {
           message: `Could not match intersection against any of the possible combinations: ${JSON.stringify(schemas.map(s => Object.keys(s.properties)))}`,
           value,
-        };
+        });
         return;
       }
     }
@@ -983,10 +990,10 @@ export class ValidationService {
     if (schemasWithRequiredProps.length > 0 && schemasWithRequiredProps.some(schema => this.getExcessPropertiesFor(schema, Object.keys(value)).length === 0)) {
       return cleanValues;
     } else {
-      fieldErrors[parent + name] = {
+      addFieldError(fieldErrors, parent + name, {
         message: `Could not match intersection against any of the possible combinations: ${JSON.stringify(schemas.map(s => Object.keys(s.properties)))}`,
         value,
-      };
+      });
       return;
     }
   }
@@ -1086,7 +1093,7 @@ export class ValidationService {
 
   public validateModel(input: { name: string; value: any; modelDefinition: TsoaRoute.ModelSchema; fieldErrors: FieldErrors; isBodyParam: boolean; parent?: string }): any {
     const { name, value, modelDefinition, fieldErrors, isBodyParam, parent = '' } = input;
-    const previousErrors = countFieldErrors(fieldErrors);
+    const start = failures;
 
     if (modelDefinition) {
       if (modelDefinition.dataType === 'refEnum') {
@@ -1100,10 +1107,10 @@ export class ValidationService {
       const fieldPath = parent + name;
 
       if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-        fieldErrors[fieldPath] = {
+        addFieldError(fieldErrors, fieldPath, {
           message: `invalid object`,
           value,
-        };
+        });
         return;
       }
 
@@ -1130,10 +1137,10 @@ export class ValidationService {
 
       const rejectExcessProperty = (key: string) => {
         if (propHandling === 'throw-on-extras') {
-          fieldErrors[`${fieldPath}.${key}`] = {
+          addFieldError(fieldErrors, `${fieldPath}.${key}`, {
             message: `"${key}" is an excess property and therefore is not allowed`,
             value: key,
-          };
+          });
         } else if (propHandling === 'silently-remove-extras') {
           delete value[key];
         } else if (propHandling !== 'ignore') {
@@ -1168,17 +1175,17 @@ export class ValidationService {
             if (validatedValue !== undefined || (additionalProperties.dataType === 'undefined' && additionalProperties.required)) {
               value[key] = validatedValue;
             } else {
-              fieldErrors[`${fieldPath}.${key}`] = {
+              addFieldError(fieldErrors, `${fieldPath}.${key}`, {
                 message: `No matching model found in additionalProperties to validate ${key}`,
                 value: key,
-              };
+              });
             }
           }
         });
       }
     }
 
-    if (countFieldErrors(fieldErrors) > previousErrors) {
+    if (failures > start) {
       return;
     }
 
@@ -1266,10 +1273,10 @@ export class ValidationService {
   private addSummarizedError(fieldErrors: FieldErrors, errorKey: string, prefix: string, subErrors: FieldErrors[], value: any): void {
     const maxErrorLength = this.config.maxValidationErrorSize ? this.config.maxValidationErrorSize - prefix.length : undefined;
 
-    fieldErrors[errorKey] = {
+    addFieldError(fieldErrors, errorKey, {
       message: `${prefix}${this.summarizeValidationErrors(subErrors, maxErrorLength)}`,
       value: this.truncateErrorValue(value),
-    };
+    });
   }
 
   /**

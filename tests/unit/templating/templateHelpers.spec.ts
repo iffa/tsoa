@@ -771,3 +771,31 @@ describe('Request validation boundaries', () => {
     expect(errors).to.have.keys('body.items.$0.prices.$0', 'body.items.$1.prices.$0');
   });
 });
+
+it('should report the excess properties of a nested object, last one first', () => {
+  const service = new ValidationService({}, { noImplicitAdditionalProperties: 'throw-on-extras', bodyCoercion: false });
+  const errors: FieldErrors = {};
+
+  service.ValidateParam({ dataType: 'nestedObjectLiteral', nestedProperties: {}, additionalProperties: false }, { a: 1, b: 2, c: 3 }, 'body', errors, true);
+
+  expect(Object.entries(errors.body.value as object)).to.deep.equal([
+    ['c', 3],
+    ['b', 2],
+    ['a', 1],
+  ]);
+});
+
+it('should keep the errors of a failed union member apart from the value around it', () => {
+  const service = new ValidationService({}, { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false });
+  const schema: TsoaRoute.PropertySchema = {
+    dataType: 'array',
+    array: { dataType: 'union', subSchemas: [{ dataType: 'double' }, { dataType: 'string' }] },
+  };
+  const valid: FieldErrors = {};
+  const invalid: FieldErrors = {};
+
+  expect(service.ValidateParam(schema, ['a', 1], 'body', valid, true)).to.deep.equal(['a', 1]);
+  expect(valid).to.deep.equal({});
+  expect(service.ValidateParam(schema, ['a', true, 1, false], 'body', invalid, true)).to.equal(undefined);
+  expect(invalid).to.have.all.keys('body.$1', 'body.$3');
+});
