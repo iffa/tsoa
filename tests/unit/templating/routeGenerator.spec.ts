@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import 'mocha';
-import { Tsoa } from '@iffa/tsoa-runtime';
+import { runInNewContext } from 'node:vm';
+import { lazyModels, Tsoa } from '@iffa/tsoa-runtime';
 import { DefaultRouteGenerator } from '@iffa/tsoa-cli/routeGeneration/defaultRouteGenerator';
 
 describe('RouteGenerator', () => {
@@ -207,6 +208,26 @@ describe('RouteGenerator', () => {
       const models = generator.buildContent('{{#each controllers}}{{modulePath}}{{/each}}');
 
       expect(models).to.equal('./controller.mts');
+    });
+
+    it('writes models as ASCII strings that parse back to the same models', () => {
+      const generator = new DefaultRouteGenerator(
+        {
+          controllers: [],
+          referenceTypeMap: {
+            Ääkköset: { dataType: 'refEnum', refName: 'Ääkköset', enums: ["it's 5 €", 'back\\slash', 'line\nbreak', '"quoted" 🎾'], deprecated: false },
+            Plain: { dataType: 'refAlias', refName: 'Plain', type: { dataType: 'string' }, validators: { pattern: { value: "^\\d'+$" } }, deprecated: false },
+          },
+        },
+        { bodyCoercion: true, entryFile: 'mockEntryFile', routesDir: '.', noImplicitAdditionalProperties: 'silently-remove-extras' },
+      );
+
+      const content = generator.buildContent('[{{#each models}}[{{{asciiJson @key}}}, {{{jsonString this}}}],{{/each}}]');
+      const models = lazyModels(Object.fromEntries(runInNewContext(content) as Array<[string, string]>));
+
+      expect(content).to.match(/^[\x20-\x7e]*$/);
+      expect({ ...models }).to.deep.equal(JSON.parse(JSON.stringify(generator.buildModels())));
+      expect(models.Plain).to.equal(models.Plain);
     });
   });
 });

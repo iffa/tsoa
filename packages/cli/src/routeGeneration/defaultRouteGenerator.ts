@@ -37,6 +37,10 @@ export class DefaultRouteGenerator extends AbstractRouteGenerator<ExtendedRoutes
     handlebars.registerHelper('json', (context: any) => {
       return JSON.stringify(context);
     });
+    // One character outside Latin-1 makes V8 keep the whole routes file in memory as two-byte text.
+    const asciiJson = (context: unknown) => JSON.stringify(context).replace(/[^\x20-\x7e]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    handlebars.registerHelper('asciiJson', asciiJson);
+    handlebars.registerHelper('jsonString', (context: unknown) => `'${asciiJson(context).replace(/[\\']/g, '\\$&')}'`);
     const additionalPropsHelper = (additionalProperties: TsoaRoute.RefObjectModelSchema['additionalProperties']) => {
       if (additionalProperties) {
         // Then the model for this type explicitly allows additional properties and thus we should assign that

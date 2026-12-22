@@ -1,4 +1,4 @@
-import { Request as ExRequest, Response as ExResponse, NextFunction as ExNext } from 'express';
+import { Request as ExRequest, Response as ExResponse, NextFunction as ExNext, RequestHandler } from 'express';
 
 import { Controller } from '../../../interfaces/controller';
 import { FieldErrors } from '../../templateHelpers';
@@ -32,9 +32,8 @@ type ExpressReturnHandlerParameters = {
 
 export class ExpressTemplateService extends TemplateService<ExpressApiHandlerParameters, ExpressValidationArgsParameters, ExpressReturnHandlerParameters> {
   /**
-   * The generated routes build one `args` object per route at registration time and hand
-   * back that same object on every request, so the parameter list derived from it is stable
-   * and worth caching. A caller that builds a fresh object per request simply never hits.
+   * A generated route parses its `args` object once and hands back that same object on
+   * every request, so the parameter list derived from it is stable and worth caching. A caller that builds a fresh object per request simply never hits.
    */
   private static readonly parameterLists = new WeakMap<object, TsoaRoute.ParameterSchema[]>();
 
@@ -47,6 +46,28 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
     }
 
     return parameters;
+  }
+
+  /**
+   * The handler of one generated route. `argsJson` holds the schema of each parameter and is
+   * parsed on the route's first request.
+   */
+  createHandler(controllerClass: new () => Controller | object, methodName: string, successStatus: number | undefined, argsJson: string): RequestHandler {
+    let args: Record<string, TsoaRoute.ParameterSchema> | undefined;
+
+    const handler: RequestHandler = async (request, response, next) => {
+      try {
+        args ??= JSON.parse(argsJson) as Record<string, TsoaRoute.ParameterSchema>;
+        const validatedArgs = this.getValidatedArgs({ args, request, response });
+        const controller = new controllerClass();
+        await this.apiHandler({ methodName, controller, response, next, validatedArgs, successStatus });
+      } catch (err) {
+        return next(err);
+      }
+    };
+
+    // Express and tracing tools label a route's handler by its function name.
+    return Object.defineProperty(handler, 'name', { value: `${controllerClass.name}_${methodName}` });
   }
 
   async apiHandler(params: ExpressApiHandlerParameters) {
