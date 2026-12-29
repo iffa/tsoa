@@ -256,6 +256,9 @@ export class TypeResolver {
             dataType: 'enum',
             enums: [null],
           };
+        } else if (this.current.typeChecker.isArrayType(type) || this.current.typeChecker.isTupleType(type)) {
+          // The checker maps an array or a tuple element by element.
+          return this.printedResolver(type, mappedTypeNode).resolve();
         } else if (this.hasFlag(type, ts.TypeFlags.Object)) {
           const typeProperties: ts.Symbol[] = type.getProperties();
           const properties: Tsoa.Property[] = typeProperties
