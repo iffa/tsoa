@@ -9,13 +9,18 @@ export interface RefOutcome {
 
 const escapeOnce = (text: string) => JSON.stringify(text).slice(1, -1);
 
+/** Two characters of a pair are one that JSON doesn't escape. */
+// eslint-disable-next-line no-control-regex
+const ESCAPED = /["\\\u0000-\u001f]|\p{Surrogate}/gu;
+
 /**
  * A stand-in for every path of the same length and JSON escapes. Messages quote paths and are cut by length, so the
  * errors of two such paths differ only in the path. U+FFFF is not a character, so other text doesn't hold runs of it.
+ * The escapes go last, because where they are makes no difference.
  */
 export function maskPath(path: string): string {
-  // eslint-disable-next-line no-control-regex
-  return path.replace(/[^"\\\u0000-\u001f\ud800-\udfff]/g, '\uffff');
+  const escaped = (path.match(ESCAPED) ?? []).sort().join('');
+  return '\uffff'.repeat(path.length - escaped.length) + escaped;
 }
 
 /** Errors found under the masked path, as they read under the path itself. */
