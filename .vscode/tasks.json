@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "command": "yarn",
+  "command": "pnpm",
   "type": "shell",
   "tasks": [
     {
@@ -22,7 +22,7 @@
     {
       "label": "watch",
       "group": "build",
-      "args": ["workspaces", "foreach", "-A", "--no-private", "-p", "run", "watch"]
+      "args": ["--filter", "./packages/*", "--parallel", "run", "watch"]
     }
   ]
 }

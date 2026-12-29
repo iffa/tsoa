@@ -5,31 +5,23 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: ${{ github.workflow }}
-  cancel-in-progress: false
 
 jobs:
   release:
-    name: Release
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Installs pnpm from packageManager, Node from .nvmrc, and the dependencies.
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version: 24
-      - run: corepack enable
-      - run: yarn install --immutable --mode=skip-build
-      - run: yarn build
+          require-lockfile: true
+      - run: pnpm build
       # Type-aware lint reads route fixtures that the tests generate.
-      - run: yarn test
-      - run: yarn check
-      # Yarn exchanges the GitHub OIDC token for a publish token when YARN_NPM_AUTH_TOKEN is empty.
-      - name: Publish
-        env:
-          YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: yarn workspaces foreach --all --no-private --topological npm publish --provenance --tolerate-republish
+      - run: pnpm test
+      - run: pnpm check
+      # Authenticates with npm through GitHub OIDC and skips versions already on npm.
+      - run: pnpm -r publish --provenance

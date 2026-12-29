@@ -3,7 +3,7 @@ import { defineConfig } from 'tsdown';
 export default defineConfig({
   entry: { index: 'src/index.ts', bin: 'src/bin.ts' },
   platform: 'node',
-  target: 'node24',
+  target: 'node26',
   format: 'esm',
   fixedExtension: false,
   dts: { resolver: 'tsc' },

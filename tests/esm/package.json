@@ -8,7 +8,7 @@
   "scripts": {
     "clean": "node ../../scripts/clean-routes.mjs",
     "typecheck": "node ../../node_modules/typescript/lib/tsc.js --noEmit",
-    "test": "yarn clean && tsx prepare.ts && tsx ../typecheck-generated.ts && cross-env NODE_ENV=tsoa_test mocha"
+    "test": "pnpm clean && tsx prepare.ts && tsx ../typecheck-generated.ts && cross-env NODE_ENV=tsoa_test mocha"
   },
   "author": "Luke Autry <lukeautry@gmail.com> (http://www.lukeautry.com)",
   "license": "MIT",
@@ -17,7 +17,7 @@
     "url": "https://github.com/iffa/tsoa.git"
   },
   "engines": {
-    "node": ">=24.11.0"
+    "node": ">=26.0.0"
   },
   "engineStrict": true,
   "devDependencies": {
@@ -26,10 +26,10 @@
     "@iffa/tsoa-runtime": "workspace:^",
     "@types/chai-as-promised": "8.0.2",
     "@types/mocha": "^10.0.10",
-    "@types/node": "24.19.1",
+    "@types/node": "26.6.12",
     "chai": "6.3.0",
     "chai-as-promised": "8.0.2",
-    "chalk": "5.6.2",
+    "chalk": "6.0.1",
     "cross-env": "10.1.0",
     "mocha": "12.0.3"
   }
