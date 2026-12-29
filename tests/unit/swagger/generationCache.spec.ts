@@ -78,6 +78,7 @@ describe('Generation cache', () => {
     ['a constant behind a parameter default', 'baseLimit.ts', '25', '26'],
     ['the JSDoc of a schema key', 'schema.ts', 'Where the confirmation goes', 'Where the receipt goes'],
     ['a property initializer', 'model.ts', 'count = 7', 'count = 8'],
+    ['a default in a mixin', 'mixin.ts', 'version = 1', 'version = 2'],
     ['a decorator', 'nativeController.ts', "@Get('inferred')", "@Get('guessed')"],
   ];
   for (const [description, file, from, to] of visible) {

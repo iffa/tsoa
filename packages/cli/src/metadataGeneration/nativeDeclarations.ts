@@ -44,7 +44,10 @@ export const isOwnModule = (fileName: string) => !fileName.includes('/node_modul
 export const UNKNOWN_FILE = '';
 
 /** tsoa reads decorators and class property initializers from the source, and declarations drop both. */
-const needsSource = (text: string) => /^\s*@\w/m.test(text) || /^\s*(export\s+)?(default\s+)?(abstract\s+)?class\s/m.test(text);
+const needsSource = (text: string) => /^\s*@\w/m.test(text) || /^\s*(export\s+)?(default\s+)?(abstract\s+)?class\s/m.test(text) || /(\breturn|[=>(,:{;])\s*(abstract\s+)?class[\s{]/.test(text);
+
+/** Declarations write a constant that holds a class, such as a mixin's result, as a constructor type. That drops the class's initializers too. */
+const holdsClass = (declarations: string) => /\bconst \w+: (abstract )?(new \(|\{\s*new \()/.test(declarations);
 
 const parse = (fileName: string, text: string) => ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
 
@@ -318,7 +321,8 @@ export class NativeProject {
         continue;
       }
       const imports = this.resolveImports(declared, fileName);
-      const stubbed = usesSource ? stubMethodBodies(parsed, declared) : { text: declared, outline: declared };
+      const plain = holdsClass(declared) ? undefined : { text: declared, outline: declared };
+      const stubbed = usesSource ? stubMethodBodies(parsed, declared) : plain;
       this.record(fileName).declared = {
         failed: false,
         signature: hashText(hidesTypes(declared) ? declared + parsed.text : declared),
