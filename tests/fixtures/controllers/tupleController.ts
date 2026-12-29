@@ -2,6 +2,33 @@ import { Body, Post, Route } from '@iffa/tsoa-runtime';
 
 export type Locale = 'fi' | 'en';
 
+/** @minLength 3 */
+export type TupleText = string;
+export type TupleHead = [number];
+export type TupleOptional = [string, number?];
+export type TupleOpen = [string, ...number[]];
+export type TupleTexts = TupleText[];
+export type TupleChoice = [number] | [TupleText, number];
+export type TupleNested = [...TupleHead, boolean];
+export type Appended<T extends unknown[]> = [...T, TupleText];
+export type TupleCycle = [{ next?: [string, ...TupleCycle] }];
+
+export interface SpreadModel {
+  first: [...TupleHead, TupleText];
+  last: [TupleText, ...TupleHead];
+  named: [text: TupleText, ...rest: TupleHead];
+  optionalLast: [boolean, ...TupleOptional];
+  optionalFirst: [...TupleOptional, boolean];
+  openLast: [boolean, ...TupleOpen];
+  array: [number, ...TupleTexts];
+  nested: [...TupleNested, ...TupleHead];
+  generic: Appended<TupleHead>;
+  choice: [...TupleChoice, boolean];
+  afterRest: [boolean, ...TupleText[], number];
+  onlyAfterRest: [...string[], number];
+  cycle: TupleCycle;
+}
+
 export interface TupleModel {
   pair: [string, number];
   optional: [string, number?];
@@ -26,6 +53,11 @@ export class TupleController {
 
   @Post('Inferred')
   public inferred(@Body() body: { value: ReturnType<typeof inferredPair> }): { value: ReturnType<typeof inferredPair> } {
+    return body;
+  }
+
+  @Post('Spread')
+  public spread(@Body() body: SpreadModel): SpreadModel {
     return body;
   }
 
