@@ -42,41 +42,24 @@ export function moveErrors(errors: FieldErrors, mask: string, path: string): Fie
  */
 export class BranchMemo {
   public active = false;
+  /** The value of the outermost union or intersection, and the copy that its branches read. */
+  public source: unknown;
+  public snapshot: unknown;
   /** Whether to remember outcomes. A value whose members match at once has none to reuse, so this waits for a member with nested branches to be done. */
   public recording = false;
   /** How often a ref that can branch was validated. */
   public visits = 0;
-  private outcomes = new Map<string, Map<object, RefOutcome>>();
-  private retained = new Map<object, { source: object; count: number }>();
+  public outcomes: Map<string, Map<object, RefOutcome>> | undefined;
+  public retained: Map<object, { source: object; count: number }> | undefined;
 
-  /** Refs that the generated routes declare are finite, so this holds one map per ref and extras mode. */
   public outcomesOf(ref: string, mode: string): Map<object, RefOutcome> {
     const key = `${mode} ${ref}`;
+    this.outcomes ??= new Map();
     let outcomes = this.outcomes.get(key);
     if (!outcomes) {
       outcomes = new Map();
       this.outcomes.set(key, outcomes);
     }
     return outcomes;
-  }
-
-  public getRetained(source: object, clean: object): number | undefined {
-    const known = this.retained.get(clean);
-    return known?.source === source ? known.count : undefined;
-  }
-
-  public setRetained(source: object, clean: object, count: number): void {
-    this.retained.set(clean, { source, count });
-  }
-
-  public close(): void {
-    this.active = false;
-    this.recording = false;
-    if (this.outcomes.size > 0) {
-      this.outcomes = new Map();
-    }
-    if (this.retained.size > 0) {
-      this.retained = new Map();
-    }
   }
 }
