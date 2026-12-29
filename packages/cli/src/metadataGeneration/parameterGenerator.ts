@@ -349,7 +349,7 @@ export class ParameterGenerator {
         } catch (error) {
           // If resolution fails, log the error for debugging but continue with the original error
           // This helps developers understand why the type resolution failed
-          console.warn(`Failed to resolve complex type for @Queries('${parameterName}'):`, error);
+          this.current.Warn(`Failed to resolve complex type for @Queries('${parameterName}'):`, error);
           // Continue with the original error below
         }
       }
