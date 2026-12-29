@@ -217,24 +217,6 @@ export class TypeResolver {
 
     if (ts.isMappedTypeNode(this.typeNode)) {
       const mappedTypeNode = this.typeNode;
-      const getOneOrigDeclaration = (prop: ts.Symbol): ts.Declaration | undefined => {
-        if (prop.declarations) {
-          return prop.declarations[0];
-        }
-        const syntheticOrigin: ts.Symbol = (prop as any).links?.syntheticOrigin;
-        if (syntheticOrigin && syntheticOrigin.name === prop.name) {
-          //Otherwise losts jsDoc like in intellisense
-          return syntheticOrigin.declarations?.[0];
-        }
-        return undefined;
-      };
-      const isIgnored = (prop: ts.Symbol) => {
-        const declaration = getOneOrigDeclaration(prop);
-        return (
-          declaration !== undefined &&
-          (getJSDocTagNames(declaration).some(tag => tag === 'ignore') || (!ts.isPropertyDeclaration(declaration) && !ts.isPropertySignature(declaration) && !ts.isParameter(declaration)))
-        );
-      };
 
       const calcMappedType = (type: ts.Type): Tsoa.Type => {
         if (this.hasFlag(type, ts.TypeFlags.Never)) {
@@ -260,40 +242,9 @@ export class TypeResolver {
           const typeProperties: ts.Symbol[] = type.getProperties();
           const properties: Tsoa.Property[] = typeProperties
             // Ignore methods, getter, setter and @ignored props
-            .filter(property => isIgnored(property) === false)
+            .filter(property => !this.isIgnoredSymbol(property))
             // Transform to property
-            .map(property => {
-              const propertyType = this.current.typeChecker.getTypeOfSymbolAtLocation(property, this.typeNode);
-
-              const parent = getOneOrigDeclaration(property); //If there are more declarations, we need to get one of them, from where we want to recognize jsDoc
-              const type = this.keepsDeclaredType(parent, propertyType) ? new TypeResolver(parent.type, this.current, parent).resolve() : this.printedResolver(propertyType, parent).resolve();
-
-              const required = !this.hasFlag(property, ts.SymbolFlags.Optional);
-
-              const comments = property.getDocumentationComment(this.current.typeChecker);
-              const description = comments.length ? ts.displayPartsToString(comments) : undefined;
-
-              const initializer = (parent as any)?.initializer;
-              const def = initializer ? getInitializerValue(initializer, this.current.typeChecker) : parent ? TypeResolver.getDefault(parent, this.current.typeChecker) : undefined;
-
-              // Push property
-              return {
-                name: property.getName(),
-                required,
-                deprecated: parent ? isExistJSDocTag(parent, tag => tag.tagName.text === 'deprecated') || isDecorator(parent, identifier => identifier.text === 'Deprecated') : false,
-                type,
-                default: def,
-                // validators are disjunct via types, so it is now OK.
-                // if a type not changes while mapping, we need validators
-                // if a type changes, then the validators will be not relevant
-                validators: (parent ? getPropertyValidators(parent) : {}) || {},
-                description,
-                format: parent ? this.getNodeFormat(parent) : undefined,
-                example: parent ? this.getNodeExample(parent) : undefined,
-                extensions: parent ? this.getNodeExtension(parent) : undefined,
-                title: parent ? this.getNodeTitle(parent) : undefined,
-              };
-            });
+            .map(property => this.propertyOfSymbol(property, this.typeNode));
 
           const objectLiteral: Tsoa.NestedObjectLiteralType = {
             dataType: 'nestedObjectLiteral',
@@ -1375,7 +1326,8 @@ export class TypeResolver {
     }
 
     for (const clause of heritageClauses) {
-      if (!clause.types) {
+      if (ts.isClassDeclaration(modelTypeDeclaration) && clause.token === ts.SyntaxKind.ExtendsKeyword && !this.isDeclaredBase(clause.types[0])) {
+        properties = [...properties, ...this.getComputedBaseProperties(clause.types[0])];
         continue;
       }
 
@@ -1405,6 +1357,81 @@ export class TypeResolver {
     }
 
     return properties;
+  }
+
+  private getOneOrigDeclaration(prop: ts.Symbol): ts.Declaration | undefined {
+    if (prop.declarations) {
+      return prop.declarations[0];
+    }
+    const syntheticOrigin: ts.Symbol = (prop as any).links?.syntheticOrigin;
+    if (syntheticOrigin && syntheticOrigin.name === prop.name) {
+      //Otherwise losts jsDoc like in intellisense
+      return syntheticOrigin.declarations?.[0];
+    }
+    return undefined;
+  }
+
+  private isIgnoredSymbol(prop: ts.Symbol): boolean {
+    const declaration = this.getOneOrigDeclaration(prop);
+    return (
+      declaration !== undefined &&
+      (getJSDocTagNames(declaration).some(tag => tag === 'ignore') || (!ts.isPropertyDeclaration(declaration) && !ts.isPropertySignature(declaration) && !ts.isParameter(declaration)))
+    );
+  }
+
+  private propertyOfSymbol(property: ts.Symbol, location: ts.Node): Tsoa.Property {
+    const propertyType = this.current.typeChecker.getTypeOfSymbolAtLocation(property, location);
+
+    const parent = this.getOneOrigDeclaration(property); //If there are more declarations, we need to get one of them, from where we want to recognize jsDoc
+    const type = this.keepsDeclaredType(parent, propertyType) ? new TypeResolver(parent.type, this.current, parent).resolve() : this.printedResolver(propertyType, parent).resolve();
+
+    const required = !this.hasFlag(property, ts.SymbolFlags.Optional);
+
+    const comments = property.getDocumentationComment(this.current.typeChecker);
+    const description = comments.length ? ts.displayPartsToString(comments) : undefined;
+
+    const initializer = (parent as any)?.initializer;
+    const def = initializer ? getInitializerValue(initializer, this.current.typeChecker) : parent ? TypeResolver.getDefault(parent, this.current.typeChecker) : undefined;
+
+    return {
+      name: property.getName(),
+      required,
+      deprecated: parent ? isExistJSDocTag(parent, tag => tag.tagName.text === 'deprecated') || isDecorator(parent, identifier => identifier.text === 'Deprecated') : false,
+      type,
+      default: def,
+      // validators are disjunct via types, so it is now OK.
+      // if a type not changes while mapping, we need validators
+      // if a type changes, then the validators will be not relevant
+      validators: (parent ? getPropertyValidators(parent) : {}) || {},
+      description,
+      format: parent ? this.getNodeFormat(parent) : undefined,
+      example: parent ? this.getNodeExample(parent) : undefined,
+      extensions: parent ? this.getNodeExtension(parent) : undefined,
+      title: parent ? this.getNodeTitle(parent) : undefined,
+    };
+  }
+
+  /** The properties a class gets from a base that is computed by an expression, such as `mixin(Base)`. Only the checker knows them. */
+  private getComputedBaseProperties(base: ts.ExpressionWithTypeArguments): Tsoa.Property[] {
+    const { typeChecker } = this.current;
+    return typeChecker.getPropertiesOfType(typeChecker.getTypeAtLocation(base)).flatMap(symbol => {
+      const declaration = this.getOneOrigDeclaration(symbol);
+      const isHidden =
+        this.isIgnoredSymbol(symbol) ||
+        (declaration && ts.getCombinedModifierFlags(declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) ||
+        (declaration && ts.isPropertyDeclaration(declaration) && (ts.isPrivateIdentifier(declaration.name) || this.getPropertyName(declaration) === undefined));
+      if (isHidden) {
+        return [];
+      }
+      const property = this.propertyOfSymbol(symbol, base);
+      const hasInitializer = declaration && (ts.isPropertyDeclaration(declaration) || ts.isParameter(declaration)) && declaration.initializer;
+      return [{ ...property, required: property.required && !hasInitializer }];
+    });
+  }
+
+  /** Whether a base is a name with a declaration to read, such as `B` or `N.B`. */
+  private isDeclaredBase({ expression }: ts.ExpressionWithTypeArguments): boolean {
+    return isDottedName(expression) && this.getModelTypeDeclarations(expression).length > 0;
   }
 
   /** The properties an interface or class gets from a base. An intersection gives those of all its members. */
@@ -1581,4 +1608,8 @@ function isBrand(type: ts.Type, typeChecker: ts.TypeChecker) {
     typeChecker.getSignaturesOfType(type, ts.SignatureKind.Construct).length === 0 &&
     typeChecker.getIndexInfosOfType(type).length === 0
   );
+}
+
+function isDottedName(node: ts.Expression): node is ts.EntityNameExpression {
+  return ts.isIdentifier(node) || (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name) && isDottedName(node.expression));
 }
