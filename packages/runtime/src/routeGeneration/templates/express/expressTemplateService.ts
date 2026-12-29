@@ -92,6 +92,7 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
     const { args, request, response } = params;
 
     const fieldErrors: FieldErrors = {};
+    const readQueryValue = this.createQueryReader(request);
     const values = this.getParameters(args).map(param => {
       const name = param.name;
       switch (param.in) {
@@ -103,7 +104,7 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
           return this.validationService.ValidateParam(param, value, name, fieldErrors, false, undefined);
         }
         case 'query':
-          return this.validationService.ValidateParam(param, request.query[name], name, fieldErrors, false, undefined);
+          return this.validationService.ValidateParam(param, readQueryValue(name), name, fieldErrors, false, undefined);
         case 'queries':
           return this.validationService.ValidateParam(param, request.query, name, fieldErrors, false, undefined);
         case 'path':
@@ -160,6 +161,25 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
       throw new ValidateError(fieldErrors, '');
     }
     return values;
+  }
+
+  /**
+   * Express parses the query string on every read of `request.query`, so query parameters share one
+   * read. Validation changes nested values in place, so a name that was already handed out is read
+   * again. `@Queries()` changes the object itself and reads its own.
+   */
+  private createQueryReader(request: ExRequest): (name: string) => unknown {
+    const usedNames = new Set<string>();
+    let query: ExRequest['query'] | undefined;
+
+    return name => {
+      if (query === undefined || usedNames.has(name)) {
+        query = request.query;
+        usedNames.clear();
+      }
+      usedNames.add(name);
+      return query[name];
+    };
   }
 
   /**
