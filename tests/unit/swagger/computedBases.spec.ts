@@ -6,11 +6,14 @@ import 'mocha';
 import { getDefaultExtendedOptions } from '../../fixtures/defaultOptions';
 
 describe('Bases computed by an expression', () => {
+  const generate = (controller: string, strict = true) => {
+    const metadata = new MetadataGenerator(`./fixtures/controllers/${controller}.ts`, { strict }).Generate();
+    return JSON.parse(JSON.stringify(new SpecGenerator3(metadata, getDefaultExtendedOptions()).GetSpec().components.schemas)) as Record<string, Swagger.Schema3>;
+  };
   let schemas: Record<string, Swagger.Schema3>;
 
   before(() => {
-    const metadata = new MetadataGenerator('./fixtures/controllers/computedBasesController.ts', { strict: true }).Generate();
-    schemas = JSON.parse(JSON.stringify(new SpecGenerator3(metadata, getDefaultExtendedOptions()).GetSpec().components.schemas)) as typeof schemas;
+    schemas = generate('computedBasesController');
   });
 
   const text = { type: 'string' };
@@ -29,6 +32,8 @@ describe('Bases computed by an expression', () => {
     ['a mixin call', 'ExtendsMixin', mixinProperties, mixinRequired],
     ['a constant that holds a mixin class', 'ExtendsMixinConstant', mixinProperties, mixinRequired],
     ['a call with type arguments', 'ExtendsGenericMixin', { value: { type: 'array', items: address }, own: text }, ['value', 'own']],
+    ['a constant that shares its name with an interface', 'ExtendsNamedConstant', mixinProperties, mixinRequired],
+    ['a type with a symbol key', 'ExtendsSymbolKeyed', { key: text, own: text }, ['key', 'own']],
     ['a class that extends a mixin call', 'ExtendsIndirectly', { ...mixinProperties, last: text }, [...mixinRequired, 'last']],
   ];
 
@@ -38,4 +43,14 @@ describe('Bases computed by an expression', () => {
       expect(schemas[model].required).to.have.members(required);
     });
   }
+
+  for (const strict of [true, false]) {
+    it(`keeps null in an inherited type (strict=${strict})`, () => {
+      expect(generate('computedBasesController', strict).ExtendsNullable.properties!.value).to.deep.equal({ type: 'string', nullable: true });
+    });
+  }
+
+  it('rejects a base whose properties are unknown', () => {
+    expect(() => generate('untypedBaseController')).to.throw("Could not determine the properties of the base class 'Untyped'.");
+  });
 });

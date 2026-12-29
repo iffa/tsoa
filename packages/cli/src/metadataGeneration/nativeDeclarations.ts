@@ -35,7 +35,10 @@ const compilerPath = (fileName: string) => path.resolve(fileName).split(path.sep
 const isOverlayable = (fileName: string) => !fileName.includes('/node_modules/') && !fileName.endsWith('.d.ts') && /\.[cm]?tsx?$/.test(fileName);
 
 /** tsoa reads decorators and class property initializers from the source, and declarations drop both. */
-const needsSource = (text: string) => /^\s*@\w/m.test(text) || /^\s*(export\s+)?(default\s+)?(abstract\s+)?class\s/m.test(text);
+const needsSource = (text: string) => /^\s*@\w/m.test(text) || /^\s*(export\s+)?(default\s+)?(abstract\s+)?class\s/m.test(text) || /(\breturn|[=>(,:{;])\s*(abstract\s+)?class[\s{]/.test(text);
+
+/** Declarations write a constant that holds a class, such as a mixin's result, as a constructor type. That drops the class's initializers too. */
+const holdsClass = (declarations: string | undefined) => declarations !== undefined && /\bconst \w+: (abstract )?(new \(|\{\s*new \()/.test(declarations);
 
 const parse = (fileName: string, text: string) => ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
 
@@ -274,7 +277,7 @@ function collectOverlay(program: NativeProgram, rootFiles: readonly string[], op
       }
       const declared = failed.has(fileName) || keepSource.has(fileName) || carriesDocumentedKeys(fileName, source) ? undefined : declarations.get(fileName);
       const usesSource = needsSource(source);
-      const text = declared === undefined ? undefined : usesSource ? stubMethodBodies(fileName, source, declared) : declared;
+      const text = declared === undefined || (!usesSource && holdsClass(declared)) ? undefined : usesSource ? stubMethodBodies(fileName, source, declared) : declared;
 
       if (usesSource) {
         constantImports(fileName, source).forEach(specifier => keep(specifier, fileName, next));
