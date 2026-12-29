@@ -27,6 +27,11 @@ interface Context {
   [name: string]: {
     type: ts.TypeNode;
     name: string;
+    /** What the type parameters inside `type` stand for. They belong to the place that wrote the argument. */
+    context: Context;
+    parameter: ts.Type;
+    /** The checker's type for the argument. A printed node has none unless the type it was printed from is known. */
+    argument?: ts.Type;
   };
 }
 
@@ -475,7 +480,7 @@ export class TypeResolver {
             throwUnless(typeof typeName === 'string', new GenerateMetadataError(`typeName is not string, but ${typeof typeName}`, typeNode));
 
             if (context[typeName]) {
-              const subResult = new TypeResolver(context[typeName].type, current, parentNode, context).resolve();
+              const subResult = new TypeResolver(context[typeName].type, current, parentNode, context[typeName].context).resolve();
               if (subResult.dataType === 'any') {
                 return {
                   dataType: 'union',
@@ -700,7 +705,8 @@ export class TypeResolver {
         return { dataType: 'string' };
       default:
         if (context[typeName.text]) {
-          return new TypeResolver(context[typeName.text].type, current, parentNode, context).resolve();
+          const { type, argument, context: argumentContext } = context[typeName.text];
+          return new TypeResolver(type, current, parentNode, argumentContext, argument).resolve();
         }
     }
 
@@ -732,14 +738,14 @@ export class TypeResolver {
   // Checks whether a mapped-type constraint node resolves to the string primitive via
   // lightweight context-only substitution, without invoking the full TypeResolver which
   // can cause infinite recursion on complex constraint expressions like `keyof T`.
-  private isStringConstraintNode(node: ts.TypeNode): boolean {
+  private isStringConstraintNode(node: ts.TypeNode, context = this.context): boolean {
     if (node.kind === ts.SyntaxKind.StringKeyword) {
       return true;
     }
     if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
-      const bound = this.context[node.typeName.text];
+      const bound = context[node.typeName.text];
       if (bound) {
-        return this.isStringConstraintNode(bound.type);
+        return this.isStringConstraintNode(bound.type, bound.context);
       }
     }
     return false;
@@ -780,14 +786,32 @@ export class TypeResolver {
     return new TypeResolver(node, this.current, parentNode, this.context, this.childTypes.get(node), this.enclosingDeclaration);
   }
 
-  private getReferencer(): ts.Type {
-    if (this.referencer) {
-      return this.referencer;
+  /** The type with its type parameters replaced by their arguments, so `Partial<T>` in a `Page<User>` is `Partial<User>`. */
+  private instantiate(type: ts.Type, context = this.context): ts.Type {
+    const bindings = Object.values(context).filter(({ argument }) => argument);
+    if (!bindings.length) {
+      return type;
     }
-    if (!isSynthetic(this.typeNode)) {
-      return this.current.typeChecker.getTypeFromTypeNode(this.typeNode);
+    // The checker only instantiates types on its own. It does so for a parameter's default, so the type goes in as one.
+    const typeChecker = this.current.typeChecker as unknown as {
+      fillMissingTypeArguments(args: ts.Type[], parameters: Array<ts.Type | { default: ts.Type }>, minArgumentCount: number, isJavaScript: boolean): ts.Type[];
+    };
+    const typeArguments = bindings.map(({ argument }) => argument!);
+    return typeChecker.fillMissingTypeArguments(typeArguments, [...bindings.map(({ parameter }) => parameter), { default: type }], bindings.length, false)[bindings.length];
+  }
+
+  private getReferencer(): ts.Type {
+    const referencer = this.checkedType(this.typeNode);
+    if (referencer) {
+      return referencer;
     }
     throw new GenerateMetadataError(`Can not succeeded to calculate referencer type.`, this.typeNode);
+  }
+
+  /** The checker's type for this resolver's node or one it reads from a declaration. */
+  private checkedType(node: ts.TypeNode, context = this.context): ts.Type | undefined {
+    const type = (node === this.typeNode && this.referencer) || (isSynthetic(node) ? undefined : this.current.typeChecker.getTypeFromTypeNode(node));
+    return type && this.instantiate(type, context);
   }
 
   private static typeReferenceToEntityName(node: ts.TypeReferenceType): ts.EntityName {
@@ -1059,7 +1083,8 @@ export class TypeResolver {
     const refTypeName = this.getRefTypeName(name);
     this.current.CheckExpressionUnicity(refTypeName, name);
 
-    this.context = this.typeArgumentsToContext(node, type);
+    const referencer = this.checkedType(node);
+    this.context = this.typeArgumentsToContext(node, type, referencer);
 
     const calcReferenceType = (): Tsoa.ReferenceType => {
       try {
@@ -1086,7 +1111,6 @@ export class TypeResolver {
 
         for (const declaration of declarations) {
           if (ts.isTypeAliasDeclaration(declaration)) {
-            const referencer = this.referencer || (!isSynthetic(node) ? this.current.typeChecker.getTypeFromTypeNode(node) : undefined);
             referenceTypes.push(new ReferenceTransformer().transform(declaration, refTypeName, this, referencer));
           } else if (EnumTransformer.transformable(declaration)) {
             referenceTypes.push(new EnumTransformer().transform(this, declaration, refTypeName));
@@ -1313,7 +1337,7 @@ export class TypeResolver {
     return undefined;
   }
 
-  private typeArgumentsToContext(type: ts.TypeReferenceNode | ts.ExpressionWithTypeArguments, targetEntity: ts.EntityName): Context {
+  private typeArgumentsToContext(type: ts.TypeReferenceNode | ts.ExpressionWithTypeArguments, targetEntity: ts.EntityName, referencer?: ts.Type): Context {
     let newContext: Context = {};
 
     // Handle cases where targetEntity might be an inline object type
@@ -1330,28 +1354,30 @@ export class TypeResolver {
     const typeParameters = declarations[0] && 'typeParameters' in declarations[0] ? declarations[0].typeParameters : undefined;
 
     if (typeParameters) {
+      const isReference = referencer && (referencer as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference;
+      const referencerArguments = referencer?.aliasTypeArguments ?? (isReference ? this.current.typeChecker.getTypeArguments(referencer as ts.TypeReference) : undefined);
       for (let index = 0; index < typeParameters.length; index++) {
         const typeParameter = typeParameters[index];
         const typeArg = type.typeArguments && type.typeArguments[index];
-        let resolvedType: ts.TypeNode;
-        let name: string | undefined;
         // Argument may be a forward reference from context
-        if (typeArg && ts.isTypeReferenceNode(typeArg) && ts.isIdentifier(typeArg.typeName) && this.context[typeArg.typeName.text]) {
-          resolvedType = this.context[typeArg.typeName.text].type;
-          name = this.context[typeArg.typeName.text].name;
-        } else if (typeArg) {
-          resolvedType = typeArg;
-        } else if (typeParameter.default) {
-          resolvedType = typeParameter.default;
-        } else {
+        const forwarded = typeArg && ts.isTypeReferenceNode(typeArg) && ts.isIdentifier(typeArg.typeName) ? this.context[typeArg.typeName.text] : undefined;
+        const resolvedType = typeArg || typeParameter.default;
+        if (!resolvedType) {
           throw new GenerateMetadataError(`Could not find a value for type parameter ${typeParameter.name.text}`, type);
         }
+        // A default can only use the parameters before it.
+        const context = typeArg ? this.context : newContext;
 
         newContext = {
           ...newContext,
           [typeParameter.name.text]: {
-            type: resolvedType,
-            name: name || this.calcTypeName(resolvedType),
+            ...(forwarded || {
+              type: resolvedType,
+              name: new TypeResolver(resolvedType, this.current, this.parentNode, context).calcTypeName(resolvedType),
+              context,
+            }),
+            parameter: this.current.typeChecker.getTypeAtLocation(typeParameter),
+            argument: forwarded?.argument ?? (isSynthetic(resolvedType) ? referencerArguments?.[index] : this.checkedType(resolvedType, context)),
           },
         };
       }
@@ -1373,12 +1399,8 @@ export class TypeResolver {
       }
 
       for (const t of clause.types) {
-        const baseEntityName = t.expression as ts.EntityName;
-
-        // create subContext
+        // getReferenceType replaces the context with the base's
         const resetCtx = this.context;
-        this.context = this.typeArgumentsToContext(t, baseEntityName);
-
         const referenceType = this.getReferenceType(t, false);
         if (referenceType) {
           if (referenceType.dataType === 'refEnum') {
