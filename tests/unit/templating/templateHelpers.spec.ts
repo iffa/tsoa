@@ -799,3 +799,166 @@ it('should keep the errors of a failed union member apart from the value around 
   expect(service.ValidateParam(schema, ['a', true, 1, false], 'body', invalid, true)).to.equal(undefined);
   expect(invalid).to.have.all.keys('body.$1', 'body.$3');
 });
+
+describe('Recursive unions and intersections', () => {
+  const text: TsoaRoute.PropertySchema = { dataType: 'string', required: true };
+  const node: TsoaRoute.PropertySchema = { dataType: 'union', subSchemas: [{ ref: 'Not' }, { ref: 'Group' }, { ref: 'Leaf' }] };
+  const models: TsoaRoute.Models = {
+    Leaf: { dataType: 'refObject', properties: { field: text }, additionalProperties: false },
+    Not: { dataType: 'refObject', properties: { op: text, child: node }, additionalProperties: false },
+    Group: { dataType: 'refObject', properties: { op: text, child: node, label: { dataType: 'string' } }, additionalProperties: false },
+    Linked: { dataType: 'refAlias', type: { dataType: 'intersection', subSchemas: [{ ref: 'Link' }, { ref: 'Named' }] } },
+    Link: { dataType: 'refObject', properties: { next: { ref: 'Linked' } }, additionalProperties: false },
+    Named: { dataType: 'refObject', properties: { name: text }, additionalProperties: false },
+    Filter: {
+      dataType: 'refObject',
+      properties: { op: text, child: { dataType: 'union', subSchemas: [{ ref: 'Filter' }, { dataType: 'array', array: { ref: 'Filter' } }] } },
+      additionalProperties: false,
+    },
+    Tree: { dataType: 'refObject', properties: {}, additionalProperties: { dataType: 'union', subSchemas: [{ ref: 'Tree' }, { dataType: 'array', array: { ref: 'Tree' } }] } },
+  };
+
+  /** Validation looks up a model each time it follows a ref, so this fails once the work stops being proportional to the input. */
+  const limitLookups = (most: number) => {
+    let lookups = 0;
+    return new Proxy(models, {
+      get(target, name: string) {
+        if (++lookups > most) {
+          throw new Error(`more than ${most} model lookups`);
+        }
+        return target[name];
+      },
+    });
+  };
+  const nest = (depth: number, leaf: object, wrap: (child: object) => object) => Array.from({ length: depth }).reduce<object>(wrap, leaf);
+
+  for (const noImplicitAdditionalProperties of ['silently-remove-extras', 'throw-on-extras', 'ignore'] as const) {
+    it(`does not repeat the work of nested branches with ${noImplicitAdditionalProperties}`, () => {
+      const validate = (ref: string, value: object, bodyCoercion: boolean) => {
+        const errors: FieldErrors = {};
+        const service = new ValidationService(limitLookups(20_000), { noImplicitAdditionalProperties, bodyCoercion });
+        return { result: service.ValidateParam({ ref, required: true }, value, 'body', errors, true) as unknown, errors };
+      };
+
+      const invalid = validate(
+        'Not',
+        nest(50, { field: 1 }, child => ({ op: 'not', child })),
+        false,
+      );
+      expect(invalid.errors).to.have.keys('body.child');
+
+      const linked = nest(50, { name: 'last' }, next => ({ name: 'link', next }));
+      expect(validate('Linked', structuredClone(linked), false)).to.deep.equal({ result: linked, errors: {} });
+
+      const coerced = validate(
+        'Filter',
+        nest(30, { op: 1 }, child => ({ op: 'not', child })),
+        true,
+      );
+      expect(coerced.errors).to.have.keys('body.child');
+
+      const quoted = validate(
+        'Tree',
+        nest(30, { 'a"': 1 }, child => ({ 'a"': child })),
+        true,
+      );
+      expect(quoted.errors).to.have.keys('body.a"');
+    });
+  }
+
+  it('reports the failure of every member under its own path', () => {
+    const service = new ValidationService(models, { noImplicitAdditionalProperties: 'throw-on-extras', bodyCoercion: true });
+    const errors: FieldErrors = {};
+
+    service.ValidateParam({ ref: 'Filter', required: true }, { op: 'not', child: { op: 1 } }, 'body', errors, true);
+
+    expect(errors).to.deep.equal({
+      'body.child': {
+        message:
+          'Could not match the union against any of the items. Issues: ' +
+          '[{"body.child.op":{"message":"invalid string value","value":1}},{"body.child.$0.op":{"message":"invalid string value","value":1}}]',
+        value: { op: 1 },
+      },
+    });
+  });
+
+  it('gives every request its own copy of an object default', () => {
+    const service = new ValidationService(
+      {
+        Options: { dataType: 'refObject', properties: { tags: { dataType: 'array', array: { dataType: 'string' } } } },
+        Body: { dataType: 'refObject', properties: { options: { ref: 'Options', default: { tags: ['a'] } } } },
+      },
+      { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false },
+    );
+    const validate = () => service.ValidateParam({ ref: 'Body', required: true }, {}, 'body', {}, true) as { options: { tags: string[]; changed?: boolean } };
+
+    const first = validate();
+    first.options.tags.push('b');
+    first.options.changed = true;
+
+    expect(validate()).to.deep.equal({ options: { tags: ['a'] } });
+  });
+
+  it('returns objects that neither the input, the schema nor another position holds', () => {
+    const settings = { theme: { dark: true } };
+    const service = new ValidationService(
+      {
+        ...models,
+        Page: {
+          dataType: 'refObject',
+          properties: { settings: { dataType: 'any', default: settings }, data: { dataType: 'any' }, child: { dataType: 'union', subSchemas: [{ ref: 'Page' }, { ref: 'Leaf' }] } },
+        },
+      },
+      { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false },
+    );
+    const input = { data: { rows: [1] }, child: { data: { rows: [2] } } };
+    const schema: TsoaRoute.PropertySchema = { dataType: 'union', subSchemas: [{ ref: 'Page' }, { ref: 'Leaf' }] };
+
+    const page = service.ValidateParam(schema, input, 'body', {}, true) as { settings: typeof settings; data: { rows: number[] }; child: { settings: typeof settings; data: { rows: number[] } } };
+    page.settings.theme.dark = false;
+    page.child.data.rows.push(3);
+
+    expect(settings).to.deep.equal({ theme: { dark: true } });
+    expect(page.child.settings).to.deep.equal({ theme: { dark: true } });
+    expect(input).to.deep.equal({ data: { rows: [1] }, child: { data: { rows: [2] } } });
+  });
+
+  it('validates a value on its own after an earlier one ran out of stack', () => {
+    const service = new ValidationService(
+      { ...models, Note: { dataType: 'refObject', properties: { data: { dataType: 'any' }, child: { dataType: 'union', subSchemas: [{ ref: 'Note' }, { ref: 'Leaf' }] } } } },
+      { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false },
+    );
+    const validate = (value: object) => service.ValidateParam({ dataType: 'union', subSchemas: [{ ref: 'Note' }, { ref: 'Leaf' }] }, value, 'body', {}, true) as unknown;
+    const note = { data: { rows: [1] } };
+
+    // The smaller depths run out while validating, the larger ones already while copying the value.
+    for (const depth of [2_000, 3_000, 4_000, 20_000]) {
+      expect(() => validate(nest(depth, note, child => ({ child })))).to.throw(RangeError);
+
+      const validated = validate(note) as typeof note;
+      expect(validated).to.deep.equal(note);
+      expect(validated.data).not.to.equal(note.data);
+    }
+  });
+
+  it('starts every value with an empty recursion guard', () => {
+    const json: TsoaRoute.Models = { Json: { dataType: 'refAlias', type: { dataType: 'union', subSchemas: [{ dataType: 'string' }, { dataType: 'array', array: { ref: 'Json' } }] } } };
+    const service = new ValidationService(json, { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false });
+    const errors: FieldErrors = {};
+    const validate = () => service.ValidateParam({ ref: 'Json', required: true }, ['text'], 'body', errors, true) as unknown;
+
+    const guard = service['refRecursionGuard'] as { leave: (value: unknown, ref: string) => void };
+    const leave = guard.leave.bind(guard);
+    guard.leave = (value, ref) => {
+      if (value === 'text') {
+        throw new Error('interrupted');
+      }
+      leave(value, ref);
+    };
+    expect(validate).to.throw('interrupted');
+    Reflect.deleteProperty(guard, 'leave');
+
+    expect(validate()).to.deep.equal(['text']);
+    expect(errors).to.deep.equal({});
+  });
+});

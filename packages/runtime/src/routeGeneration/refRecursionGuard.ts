@@ -7,11 +7,17 @@
 export class RefRecursionGuard {
   private readonly refsInProgress = new Map<unknown, Set<string>>();
   private readonly cloneSources = new WeakMap<object, unknown>();
+  private outermostRefs?: Set<string>;
 
   public registerBranchClone(clone: unknown, source: unknown): void {
     if (typeof clone === 'object' && clone !== null) {
       this.cloneSources.set(clone, this.sourceOf(source));
     }
+  }
+
+  /** Whether the value is being validated against any ref. */
+  public isActive(value: unknown): boolean {
+    return this.refsInProgress.has(this.sourceOf(value));
   }
 
   public enter(value: unknown, ref: string): boolean {
@@ -21,6 +27,9 @@ export class RefRecursionGuard {
       return false;
     }
     activeRefs.add(ref);
+    if (this.refsInProgress.size === 0) {
+      this.outermostRefs = activeRefs;
+    }
     this.refsInProgress.set(source, activeRefs);
     return true;
   }
@@ -29,7 +38,10 @@ export class RefRecursionGuard {
     const source = this.sourceOf(value);
     const activeRefs = this.refsInProgress.get(source);
     activeRefs?.delete(ref);
-    if (activeRefs?.size === 0) {
+    if (activeRefs === this.outermostRefs && activeRefs?.size === 0) {
+      // Nothing is in progress any more.
+      this.refsInProgress.clear();
+    } else if (activeRefs?.size === 0) {
       this.refsInProgress.delete(source);
     }
   }

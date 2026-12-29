@@ -3,7 +3,7 @@ import { hash } from 'node:crypto';
 /** A path longer than this is shortened. 500 characters hold about 45 levels of `content.$0.`. */
 const MAX_LENGTH = 500;
 /** Leaves room for the names below a shortened path. */
-const KEPT_LENGTH = 250;
+export const KEPT_LENGTH = 250;
 
 /**
  * The path itself, or its start and a hash of all of it when it is too long. The hash keeps two paths that start the same
