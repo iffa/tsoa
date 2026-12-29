@@ -46,6 +46,17 @@ export class DerivedClass<T> extends BaseClass<T[]> {
   own!: T;
 }
 
+export class InitializedClass<T> {
+  list = [] as T[];
+}
+
+export interface Stamp {
+  at: string;
+}
+export class OptionalClass {
+  stamp?: Partial<Stamp>;
+}
+
 export type BaseAlias<T> = { base: T };
 export type ForwardingAlias<T> = BaseAlias<T[]>;
 export interface ExtendsAlias<T> extends BaseAlias<T[]> {
@@ -68,6 +79,28 @@ export interface PartialProperty<T> {
 }
 export interface OmitBase<T> extends Omit<Base<T[]>, 'other'> {
   own: T;
+}
+
+/** Has the name of the type parameter in `Partial<T>`. */
+export interface T {
+  model: string;
+}
+
+export interface Box<T> {
+  value: T;
+}
+export interface IndexedAccess<T> {
+  indexed: Box<T[]>['value'];
+}
+
+export class Serialized<T> {
+  raw!: T;
+  public toJSON(): { json: T } {
+    return { json: this.raw };
+  }
+}
+export class DerivedSerialized<T> extends Serialized<T[]> {
+  own!: T;
 }
 
 @Route('GenericArguments')
@@ -139,6 +172,41 @@ export class GenericArgumentsController extends Controller {
 
   @Get('Inferred')
   public async inferred(): Promise<Partial<{ box: Base<Partial<Item>> }>> {
+    return {};
+  }
+
+  @Get('ModelNamedT')
+  public async modelNamedT(): Promise<Partial<{ list: T[] }>> {
+    return {};
+  }
+
+  @Get('IndexedAccess')
+  public async indexedAccess(): Promise<IndexedAccess<string>> {
+    return { indexed: [] };
+  }
+
+  @Get('DerivedSerialized')
+  public async derivedSerialized(): Promise<DerivedSerialized<string>> {
+    return new DerivedSerialized<string>();
+  }
+
+  @Get('PartialPrimitive')
+  public async partialPrimitive(): Promise<{ text: PartialProperty<string>; flag: PartialProperty<boolean> }> {
+    return { text: { partial: '' }, flag: { partial: true } };
+  }
+
+  @Get('InferredReturn')
+  public async inferredReturn() {
+    return [await this.partialBase()];
+  }
+
+  @Get('InitializedClass')
+  public async initializedClass(): Promise<InitializedClass<string>> {
+    return { list: [] };
+  }
+
+  @Get('OptionalClass')
+  public async optionalClass(): Promise<OptionalClass> {
     return {};
   }
 }

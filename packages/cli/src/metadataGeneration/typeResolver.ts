@@ -32,6 +32,7 @@ interface Context {
     parameter: ts.Type;
     /** The checker's type for the argument. A printed node has none unless the type it was printed from is known. */
     argument?: ts.Type;
+    isInferred: boolean;
   };
 }
 
@@ -47,7 +48,20 @@ export class TypeResolver {
     public context: Context = {},
     public readonly referencer?: ts.Type,
     private readonly enclosingDeclaration?: ts.Node,
-  ) {}
+    /** Whether the node was printed for code without an annotation. Its JSDoc is left out, because tsrs declarations don't have it. */
+    private readonly isInferred = false,
+  ) {
+    if (isSynthetic(typeNode)) {
+      // Types are printed with their arguments filled in. A `T` in one is a model of that name, unless the argument wasn't known.
+      this.context = Object.fromEntries(Object.entries(context).filter(([, { argument }]) => !argument));
+    }
+  }
+
+  /** A resolver for the type the checker infers where the code has no annotation. */
+  public static forInferredType(type: ts.Type, current: MetadataGenerator, parentNode?: ts.Node): TypeResolver {
+    const node = current.typeChecker.typeToTypeNode(type, undefined, ts.NodeBuilderFlags.NoTruncation)!;
+    return new TypeResolver(node, current, parentNode, undefined, type, undefined, true);
+  }
 
   public static clearCache() {
     Object.keys(localReferenceTypeCache).forEach(key => {
@@ -244,6 +258,9 @@ export class TypeResolver {
       const calcMappedType = (type: ts.Type): Tsoa.Type => {
         if (this.hasFlag(type, ts.TypeFlags.Never)) {
           return { dataType: 'never' };
+        } else if (type.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike)) {
+          // `Partial<string>` is `string`. Without InTypeAlias a boolean prints as the alias itself.
+          return this.printedResolver(type, mappedTypeNode, undefined, ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.InTypeAlias).resolve();
         } else if (this.hasFlag(type, ts.TypeFlags.Union)) {
           //Intersections are not interesting somehow...
           const types = (type as ts.UnionType).types;
@@ -345,7 +362,6 @@ export class TypeResolver {
           }
           return objectLiteral;
         }
-        // Known issues & easy to implement: Partial<string>, Partial<never>, ... But I think a programmer not writes types like this
         throw new GenerateMetadataError(`Unhandled mapped type has found, flags: ${type.flags}`, this.typeNode);
       };
 
@@ -376,7 +392,7 @@ export class TypeResolver {
 
     // Indexed type
     if (ts.isIndexedAccessTypeNode(this.typeNode)) {
-      return this.resolveIndexedAccessTypeNode(this.typeNode, this.current.typeChecker, this.current, this.context);
+      return this.resolveIndexedAccessTypeNode(this.typeNode, this.current.typeChecker);
     }
 
     if (ts.isTemplateLiteralTypeNode(this.typeNode)) {
@@ -388,7 +404,7 @@ export class TypeResolver {
     }
 
     if (ts.isParenthesizedTypeNode(this.typeNode)) {
-      return new TypeResolver(this.typeNode.type, this.current, this.typeNode, this.context, this.referencer, this.enclosingDeclaration).resolve();
+      return new TypeResolver(this.typeNode.type, this.current, this.typeNode, this.context, this.referencer, this.enclosingDeclaration, this.isInferred).resolve();
     }
 
     throwUnless(this.typeNode.kind === ts.SyntaxKind.TypeReference, new GenerateMetadataError(`Unknown type: ${ts.SyntaxKind[this.typeNode.kind]}`, this.typeNode));
@@ -463,7 +479,7 @@ export class TypeResolver {
 
   /** A printed type literal has no JSDoc. The declaration the checker keeps for each property has it, e.g. a zod schema's object key. */
   private documentedProperty(signature: ts.PropertySignature, name: string): ts.PropertySignature | ts.PropertyDeclaration | ts.PropertyAssignment {
-    const declaration = isSynthetic(signature) ? this.referencer?.getProperty(name)?.declarations?.[0] : undefined;
+    const declaration = isSynthetic(signature) && !this.isInferred ? this.referencer?.getProperty(name)?.declarations?.[0] : undefined;
     return declaration && (ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration) || ts.isPropertyAssignment(declaration)) ? declaration : signature;
   }
 
@@ -471,7 +487,7 @@ export class TypeResolver {
     switch (typeNode.operator) {
       case ts.SyntaxKind.KeyOfKeyword: {
         // keyof
-        const type = typeChecker.getTypeFromTypeNode(typeNode);
+        const type = isSynthetic(typeNode) && this.referencer ? this.referencer : typeChecker.getTypeFromTypeNode(typeNode);
         if (type.isIndexType()) {
           // in case of generic: keyof T. Not handles all possible cases
           const symbol = type.type.getSymbol();
@@ -572,19 +588,19 @@ export class TypeResolver {
       }
       case ts.SyntaxKind.ReadonlyKeyword:
         // Handle `readonly` arrays
-        return new TypeResolver(typeNode.type, this.current, typeNode, this.context, this.referencer, this.enclosingDeclaration).resolve();
+        return new TypeResolver(typeNode.type, this.current, typeNode, this.context, this.referencer, this.enclosingDeclaration, this.isInferred).resolve();
       default:
         throw new GenerateMetadataError(`Unknown type: ${ts.SyntaxKind[typeNode.kind]}`, typeNode);
     }
   }
 
-  private resolveIndexedAccessTypeNode(typeNode: ts.IndexedAccessTypeNode, typeChecker: ts.TypeChecker, current: MetadataGenerator, context: Context): Tsoa.Type {
+  private resolveIndexedAccessTypeNode(typeNode: ts.IndexedAccessTypeNode, typeChecker: ts.TypeChecker): Tsoa.Type {
     const { indexType, objectType } = typeNode;
 
     if ([ts.SyntaxKind.NumberKeyword, ts.SyntaxKind.StringKeyword].includes(indexType.kind)) {
       // Indexed by keyword
       const isNumberIndexType = indexType.kind === ts.SyntaxKind.NumberKeyword;
-      const typeOfObjectType = typeChecker.getTypeFromTypeNode(objectType);
+      const typeOfObjectType = this.instantiate(typeChecker.getTypeFromTypeNode(objectType));
       const type = isNumberIndexType ? typeOfObjectType.getNumberIndexType() : typeOfObjectType.getStringIndexType();
       throwUnless(type, new GenerateMetadataError(`Could not determine ${isNumberIndexType ? 'number' : 'string'} index on ${typeChecker.typeToString(typeOfObjectType)}`, typeNode));
       return this.printedResolver(type, typeNode, objectType).resolve();
@@ -594,9 +610,12 @@ export class TypeResolver {
       const symbol = typeChecker.getPropertyOfType(typeChecker.getTypeFromTypeNode(objectType), indexType.literal.text);
       throwUnless(symbol, new GenerateMetadataError(`Could not determine the keys on ${typeChecker.typeToString(typeChecker.getTypeFromTypeNode(objectType))}`, typeNode));
       if (hasType(symbol.valueDeclaration) && symbol.valueDeclaration.type) {
-        return new TypeResolver(symbol.valueDeclaration.type, current, typeNode, context).resolve();
+        // In `T['id']` that is the property of the constraint.
+        const property = typeChecker.getPropertyOfType(this.instantiate(typeChecker.getTypeFromTypeNode(objectType)), symbol.name) ?? symbol;
+        const node = hasType(property.valueDeclaration) ? property.valueDeclaration.type : undefined;
+        return this.declaredResolver(node, typeChecker.getTypeOfSymbol(property), typeNode).resolve();
       }
-      const declaration = typeChecker.getTypeOfSymbolAtLocation(symbol, objectType);
+      const declaration = this.instantiate(typeChecker.getTypeOfSymbolAtLocation(symbol, objectType));
       try {
         return this.printedResolver(declaration, typeNode, objectType).resolve();
       } catch {
@@ -692,21 +711,21 @@ export class TypeResolver {
         if (typeArguments && typeArguments.length === 1) {
           return {
             dataType: 'array',
-            elementType: new TypeResolver(typeArguments[0], current, parentNode, context).resolve(),
+            elementType: this.onlyArgumentResolver(typeArguments[0]).resolve(),
           };
         }
         break;
       case 'Promise':
         if (typeArguments && typeArguments.length === 1) {
-          return new TypeResolver(typeArguments[0], current, parentNode, context).resolve();
+          return this.onlyArgumentResolver(typeArguments[0]).resolve();
         }
         break;
       case 'String':
         return { dataType: 'string' };
       default:
         if (context[typeName.text]) {
-          const { type, argument, context: argumentContext } = context[typeName.text];
-          return new TypeResolver(type, current, parentNode, argumentContext, argument).resolve();
+          const { type, argument, context: argumentContext, isInferred } = context[typeName.text];
+          return new TypeResolver(type, current, parentNode, argumentContext, argument, undefined, isInferred).resolve();
         }
     }
 
@@ -778,16 +797,26 @@ export class TypeResolver {
   }
 
   /**
+   * A resolver for a type node of another declaration, given the type it has here. The type parameters in the node
+   * belong to that declaration, so a node that uses one, like a missing node, is replaced by the type.
+   */
+  private declaredResolver(node: ts.TypeNode | undefined, type: ts.Type, parentNode?: ts.Node): TypeResolver {
+    const usesTypeParameter = (child: ts.Node): boolean =>
+      (ts.isTypeReferenceNode(child) && this.current.typeChecker.getTypeFromTypeNode(child).isTypeParameter()) || (ts.forEachChild(child, usesTypeParameter) ?? false);
+    return !node || usesTypeParameter(node) ? this.printedResolver(this.instantiate(type), parentNode) : new TypeResolver(node, this.current, parentNode);
+  }
+
+  /**
    * A resolver for a child node. A child of a printed (synthetic) node gets the type it was
    * printed from, since the checker cannot recover types from nodes without a position.
    */
   private child(node: ts.TypeNode, parentNode = this.parentNode): TypeResolver {
     this.childTypes ??= syntheticChildTypes(this.current.typeChecker, this.typeNode, this.referencer, this.enclosingDeclaration);
-    return new TypeResolver(node, this.current, parentNode, this.context, this.childTypes.get(node), this.enclosingDeclaration);
+    return new TypeResolver(node, this.current, parentNode, this.context, this.childTypes.get(node), this.enclosingDeclaration, this.isInferred);
   }
 
   /** The type with its type parameters replaced by their arguments, so `Partial<T>` in a `Page<User>` is `Partial<User>`. */
-  private instantiate(type: ts.Type, context = this.context): ts.Type {
+  public instantiate(type: ts.Type, context = this.context): ts.Type {
     const bindings = Object.values(context).filter(({ argument }) => argument);
     if (!bindings.length) {
       return type;
@@ -798,6 +827,17 @@ export class TypeResolver {
     };
     const typeArguments = bindings.map(({ argument }) => argument!);
     return typeChecker.fillMissingTypeArguments(typeArguments, [...bindings.map(({ parameter }) => parameter), { default: type }], bindings.length, false)[bindings.length];
+  }
+
+  private typeArgumentsOf(type: ts.Type): readonly ts.Type[] | undefined {
+    const isReference = (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference;
+    return type.aliasTypeArguments ?? (isReference ? this.current.typeChecker.getTypeArguments(type as ts.TypeReference) : undefined);
+  }
+
+  /** A resolver for the only argument of a Promise or an Array. */
+  private onlyArgumentResolver(argument: ts.TypeNode): TypeResolver {
+    const type = isSynthetic(argument) && this.referencer ? this.typeArgumentsOf(this.referencer)?.[0] : undefined;
+    return new TypeResolver(argument, this.current, this.parentNode, this.context, type, undefined, this.isInferred);
   }
 
   private getReferencer(): ts.Type {
@@ -1115,7 +1155,7 @@ export class TypeResolver {
           } else if (EnumTransformer.transformable(declaration)) {
             referenceTypes.push(new EnumTransformer().transform(this, declaration, refTypeName));
           } else {
-            referenceTypes.push(this.getModelReference(declaration, refTypeName));
+            referenceTypes.push(this.getModelReference(declaration, refTypeName, referencer));
           }
         }
         const referenceType = ReferenceTransformer.merge(referenceTypes);
@@ -1147,7 +1187,7 @@ export class TypeResolver {
     delete inProgressTypes[name];
   }
 
-  private getModelReference(modelType: ts.InterfaceDeclaration | ts.ClassDeclaration, refTypeName: string) {
+  private getModelReference(modelType: ts.InterfaceDeclaration | ts.ClassDeclaration, refTypeName: string, referencer?: ts.Type) {
     const example = this.getNodeExample(modelType);
     const description = this.getNodeDescription(modelType);
     const deprecated = isExistJSDocTag(modelType, tag => tag.tagName.text === 'deprecated') || isDecorator(modelType, identifier => identifier.text === 'Deprecated');
@@ -1157,16 +1197,14 @@ export class TypeResolver {
     // Handle toJSON methods
     throwUnless(modelType.name, new GenerateMetadataError("Can't get Symbol from anonymous class", modelType));
 
-    const type = this.current.typeChecker.getTypeAtLocation(modelType.name);
-    const toJSON = this.current.typeChecker.getPropertyOfType(type, 'toJSON');
+    const typeChecker = this.current.typeChecker;
+    const type = typeChecker.getTypeAtLocation(modelType.name);
+    const toJSON = typeChecker.getPropertyOfType(type, 'toJSON');
     if (toJSON && toJSON.valueDeclaration && (ts.isMethodDeclaration(toJSON.valueDeclaration) || ts.isMethodSignature(toJSON.valueDeclaration))) {
-      let nodeType = toJSON.valueDeclaration.type;
-      if (!nodeType) {
-        const signature = this.current.typeChecker.getSignatureFromDeclaration(toJSON.valueDeclaration);
-        const implicitType = this.current.typeChecker.getReturnTypeOfSignature(signature!);
-        nodeType = this.current.typeChecker.typeToTypeNode(implicitType, undefined, ts.NodeBuilderFlags.NoTruncation) as ts.TypeNode;
-      }
-      const type = new TypeResolver(nodeType, this.current).resolve();
+      // Reading a member of the type with its arguments resolves all of them, so only a model with a toJSON does that.
+      const method = (referencer && typeChecker.getPropertyOfType(referencer, 'toJSON')) ?? toJSON;
+      const [signature] = typeChecker.getSignaturesOfType(typeChecker.getTypeOfSymbol(method), ts.SignatureKind.Call);
+      const type = this.declaredResolver(toJSON.valueDeclaration.type, typeChecker.getReturnTypeOfSignature(signature)).resolve();
       const referenceType: Tsoa.ReferenceType = {
         refName: refTypeName,
         dataType: 'refAlias',
@@ -1354,8 +1392,7 @@ export class TypeResolver {
     const typeParameters = declarations[0] && 'typeParameters' in declarations[0] ? declarations[0].typeParameters : undefined;
 
     if (typeParameters) {
-      const isReference = referencer && (referencer as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference;
-      const referencerArguments = referencer?.aliasTypeArguments ?? (isReference ? this.current.typeChecker.getTypeArguments(referencer as ts.TypeReference) : undefined);
+      const referencerArguments = referencer && this.typeArgumentsOf(referencer);
       for (let index = 0; index < typeParameters.length; index++) {
         const typeParameter = typeParameters[index];
         const typeArg = type.typeArguments && type.typeArguments[index];
@@ -1375,6 +1412,7 @@ export class TypeResolver {
               type: resolvedType,
               name: new TypeResolver(resolvedType, this.current, this.parentNode, context).calcTypeName(resolvedType),
               context,
+              isInferred: this.isInferred,
             }),
             parameter: this.current.typeChecker.getTypeAtLocation(typeParameter),
             argument: forwarded?.argument ?? (isSynthetic(resolvedType) ? referencerArguments?.[index] : this.checkedType(resolvedType, context)),
