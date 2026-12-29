@@ -42,6 +42,8 @@ export namespace Tsoa {
     parameterName: string;
     example?: Array<{ [exampleName: string]: Swagger.Example3 }>;
     description?: string;
+    /** The `@extension`s of the `@Queries()` property this parameter was built from. */
+    extensions?: Extension[];
     /** The `@format` of the `@Queries()` property this parameter was built from. */
     format?: string;
     in: 'query' | 'queries' | 'header' | 'path' | 'formData' | 'body' | 'body-prop' | 'request' | 'request-prop' | 'res';
@@ -51,6 +53,8 @@ export namespace Tsoa {
     default?: unknown;
     validators: Validators;
     deprecated: boolean;
+    /** Validated on requests, but left out of the OpenAPI document. */
+    isHidden?: boolean;
     exampleLabels?: Array<string | undefined>;
     title?: string;
     $ref?: Swagger.BaseSchema;
@@ -286,6 +290,7 @@ export namespace Tsoa {
     example?: unknown;
     deprecated: boolean;
     title?: string;
+    extensions?: Extension[];
   }
 
   export interface UnionType extends TypeBase {

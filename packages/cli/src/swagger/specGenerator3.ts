@@ -149,9 +149,7 @@ export class SpecGenerator3 extends SpecGenerator {
 
   protected buildSchema() {
     const schema: { [name: string]: Swagger.Schema3 } = {};
-    Object.keys(this.metadata.referenceTypeMap).map(typeName => {
-      const referenceType = this.metadata.referenceTypeMap[typeName];
-
+    this.getDocumentedReferenceTypes().forEach(referenceType => {
       if (referenceType.dataType === 'refObject') {
         const required = referenceType.properties.filter(p => this.isRequiredWithoutDefault(p) && !this.hasUndefined(p)).map(p => p.name);
         schema[referenceType.refName] = {
@@ -229,6 +227,9 @@ export class SpecGenerator3 extends SpecGenerator {
       if (referenceType.deprecated) {
         schema[referenceType.refName].deprecated = true;
       }
+      referenceType.extensions?.forEach(extension => {
+        schema[referenceType.refName][extension.key] = extension.value;
+      });
     });
 
     return schema;
@@ -278,7 +279,7 @@ export class SpecGenerator3 extends SpecGenerator {
 
     pathMethod.parameters = method.parameters
       .filter(p => {
-        return ['body', 'formData', 'request', 'body-prop', 'res', 'queries', 'request-prop'].indexOf(p.in) === -1;
+        return !p.isHidden && ['body', 'formData', 'request', 'body-prop', 'res', 'queries', 'request-prop'].indexOf(p.in) === -1;
       })
       .map(p => this.buildParameter(p));
 
@@ -488,6 +489,9 @@ export class SpecGenerator3 extends SpecGenerator {
     if (source.deprecated) {
       parameter.deprecated = true;
     }
+    source.extensions?.forEach(extension => {
+      parameter[extension.key] = extension.value;
+    });
 
     const parameterType = this.getSwaggerType(source.type);
     if (source.format) {
@@ -499,7 +503,7 @@ export class SpecGenerator3 extends SpecGenerator {
 
     const schema3Type = parameterType as Swagger.Schema3;
     if (schema3Type.$ref || schema3Type.allOf || schema3Type.anyOf) {
-      parameter.schema = schema3Type;
+      parameter.schema = source.title && !schema3Type.$ref ? { ...schema3Type, title: source.title } : schema3Type;
       return Object.assign(parameter, this.buildExamples(source));
     }
 

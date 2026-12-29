@@ -291,6 +291,7 @@ export class TypeResolver {
                 format: parent ? this.getNodeFormat(parent) : undefined,
                 example: parent ? this.getNodeExample(parent) : undefined,
                 extensions: parent ? this.getNodeExtension(parent) : undefined,
+                title: parent ? this.getNodeTitle(parent) : undefined,
               };
             });
 
@@ -653,6 +654,10 @@ export class TypeResolver {
     const { typeName, typeArguments } = typeNode;
 
     if (typeName.kind !== ts.SyntaxKind.Identifier) {
+      const isStream = typeName.right.text === 'Readable' || (typeName.right.text === 'ReadableStream' && (ts.isIdentifier(typeName.left) ? typeName.left : typeName.left.right).text === 'NodeJS');
+      if (isStream && this.isBuiltInName(typeName.right)) {
+        return { dataType: 'buffer' };
+      }
       return this.getReferenceType(typeNode);
     }
 
@@ -1123,6 +1128,7 @@ export class TypeResolver {
     const description = this.getNodeDescription(modelType);
     const deprecated = isExistJSDocTag(modelType, tag => tag.tagName.text === 'deprecated') || isDecorator(modelType, identifier => identifier.text === 'Deprecated');
     const title = this.getNodeTitle(modelType);
+    const extensions = this.getNodeExtension(modelType);
 
     // Handle toJSON methods
     throwUnless(modelType.name, new GenerateMetadataError("Can't get Symbol from anonymous class", modelType));
@@ -1146,6 +1152,7 @@ export class TypeResolver {
         deprecated,
         ...(example !== undefined && { example }),
         ...(title && { title }),
+        ...(extensions.length && { extensions }),
       };
       return referenceType;
     }
@@ -1163,6 +1170,7 @@ export class TypeResolver {
       deprecated,
       ...(example !== undefined && { example }),
       ...(title && { title }),
+      ...(extensions.length && { extensions }),
     };
 
     referenceType.properties = referenceType.properties.concat(properties);

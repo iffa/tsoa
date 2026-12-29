@@ -4,6 +4,7 @@ import { Tsoa } from '@iffa/tsoa-runtime';
 import { Transformer } from './transformer';
 import { EnumTransformer } from './enumTransformer';
 import { TypeResolver } from '../typeResolver';
+import { mergeExtensions } from '../extension';
 import { GenerateMetadataError } from '../exceptions';
 import { getPropertyValidators } from '../../utils/validatorUtils';
 import { isExistJSDocTag } from '../../utils/jsDocUtils';
@@ -61,6 +62,7 @@ export class ReferenceTransformer extends Transformer {
       : second.additionalProperties;
 
     const title = first.title || second.title;
+    const extensions = mergeExtensions(first.extensions, second.extensions);
     const result: Tsoa.RefObjectType = {
       dataType: 'refObject',
       description,
@@ -70,6 +72,7 @@ export class ReferenceTransformer extends Transformer {
       deprecated,
       example,
       ...(title && { title }),
+      ...(extensions.length && { extensions }),
     };
 
     return result;
@@ -79,6 +82,7 @@ export class ReferenceTransformer extends Transformer {
     const example = resolver.getNodeExample(declaration);
 
     const title = resolver.getNodeTitle(declaration);
+    const extensions = resolver.getNodeExtension(declaration);
     const isUtility =
       /^lib\..*\.d\.ts$/.test(declaration.getSourceFile().fileName.split(/[\\/]/).pop() || '') &&
       ['Pick', 'Omit', 'Partial', 'Required', 'Readonly', 'Record', 'Exclude', 'Extract', 'NonNullable', 'Awaited'].includes(declaration.name.text);
@@ -94,6 +98,7 @@ export class ReferenceTransformer extends Transformer {
       deprecated: isExistJSDocTag(declaration, tag => tag.tagName.text === 'deprecated'),
       ...(example !== undefined && { example }),
       ...(title && { title }),
+      ...(extensions.length && { extensions }),
     };
     return referenceType;
   }

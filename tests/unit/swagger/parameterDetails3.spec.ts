@@ -85,6 +85,15 @@ describe('Parameter generation for OpenAPI 3.0.0', () => {
         expect(parameter('gender').schema).to.deep.equal({ $ref: '#/components/schemas/Gender' });
       });
 
+      it('writes @title to the schema and @extension to the parameter', () => {
+        expect(parameter('titled').schema).to.deep.include({ type: 'string', title: 'Title text' });
+        expect(parameter('titled')).to.have.property('x-key-1', 'value-1');
+        expect(parameter('titledUnion').schema).to.have.property('title', 'Title text');
+        expect(parameter('titledUnion').schema.anyOf).to.deep.include.members([{ type: 'string' }, { type: 'number', format: 'double' }]);
+        expect(parameter('titledGender').schema).to.deep.equal({ $ref: '#/components/schemas/Gender' });
+        expect(parameter('titledGender')).to.have.property('x-key-1', 'value-1');
+      });
+
       it('reads the description and tags from the last of two stacked JSDoc blocks', () => {
         expect(parameter('stacked').description).to.equal('New text');
         expect(parameter('stacked').schema.maxLength).to.equal(20);
