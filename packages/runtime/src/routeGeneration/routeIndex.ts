@@ -3,12 +3,15 @@ import type { Application, Router } from 'express';
 /** The number of the last lookup that found a layer, or ALWAYS for a path the index can't hold. */
 const ALWAYS = -1;
 const foundBy = Symbol('foundBy');
+/** The layer an index was built for. A copy of the layer still names the original. */
+const indexed = Symbol('indexed');
 
 /** The part of Express's route layers this reads. `match` runs the route's regular expression. */
 interface Layer {
   route?: { path: unknown };
   match: (this: Layer, path: string) => unknown;
   [foundBy]?: number;
+  [indexed]?: Layer;
 }
 
 interface PathNode {
@@ -23,7 +26,7 @@ const literalSegment = /^[^:*{}()[\]\\?+!%\u0080-\uffff]*$/;
 const parameterSegment = /^:\w+$/;
 
 const layersOf = (router: Application | Router): Layer[] | undefined => {
-  const { stack } = ('router' in router ? router.router : router) as { stack?: unknown };
+  const { stack } = (('router' in router ? router.router : router) ?? {}) as { stack?: unknown };
   return Array.isArray(stack) ? (stack as Layer[]) : undefined;
 };
 
@@ -60,15 +63,34 @@ function buildIndex(layers: readonly Layer[]): PathNode {
   return root;
 }
 
+/** Whether a layer matches whole paths segment by segment, which the index relies on. */
+const matchesSegments = (layer: Layer): boolean => {
+  const path = String(layer.route?.path).replace(/:\w+/g, 'a');
+  try {
+    return Boolean(layer.match(path)) && !layer.match(`${path}/a`) && !layer.match(`/a${path}`);
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Express finds a route by running the regular expression of every route registered before it. This lets the
  * routes on a router skip theirs when the path's segments can't match. Every layer stays where Express put it
  * and still decides its own match, so order, methods, parameters and errors are Express's.
+ *
+ * Layers are internal to Express. A router whose layers don't look as expected is left as it is, and a layer goes
+ * back to Express's own `match` when it is a copy or when something replaces `match` later.
  */
 export function indexRoutes(router: Application | Router): void {
-  const layers = (layersOf(router) ?? []).filter(layer => layer.route && !Object.hasOwn(layer, 'match'));
-  const match = layers[0]?.match;
-  if (typeof match !== 'function') {
+  const routes = (layersOf(router) ?? []).filter(layer => layer.route);
+  const prototype = routes[0] && (Object.getPrototypeOf(routes[0]) as Layer);
+  const match = prototype?.match;
+  if (!prototype || typeof match !== 'function' || match.length !== 1) {
+    return;
+  }
+  const layers = routes.filter(layer => Object.getPrototypeOf(layer) === prototype && !Object.hasOwn(layer, 'match') && Object.isExtensible(layer));
+  const sample = layers.find(layer => segmentsOf(layer.route?.path));
+  if (!sample || !matchesSegments(sample)) {
     return;
   }
 
@@ -95,6 +117,9 @@ export function indexRoutes(router: Application | Router): void {
   };
 
   const matchFound: Layer['match'] = function (path) {
+    if (this[indexed] !== this || prototype.match !== match || typeof path !== 'string') {
+      return prototype.match.call(this, path);
+    }
     if (path !== lookedUp) {
       root ??= buildIndex(layers);
       lookedUp = path;
@@ -107,6 +132,7 @@ export function indexRoutes(router: Application | Router): void {
   };
   for (const layer of layers) {
     layer[foundBy] = 0;
+    layer[indexed] = layer;
     layer.match = matchFound;
   }
 }

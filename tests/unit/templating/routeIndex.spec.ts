@@ -119,6 +119,89 @@ describe('Route index', () => {
     expect(await Promise.all(urls.map(url => send(indexed, url)))).to.deep.equal(expected);
   });
 
+  describe('when the layers of a router are not as expected', () => {
+    type Match = (this: object, path: string) => unknown;
+    interface TestLayer {
+      match: Match;
+    }
+
+    const createRouter = () => {
+      const router = express.Router();
+      for (const path of ['/users/:id', '/users/new', '/:type/new']) {
+        router.get(path, (request, _response, next) => {
+          (request as unknown as { trace: string[] }).trace.push(path);
+          next();
+        });
+      }
+      const layers = router.stack as unknown as TestLayer[];
+      // A prototype of its own, so that a test can change `match` without changing it for every router.
+      const prototype = Object.create(Object.getPrototypeOf(layers[0]) as object) as TestLayer;
+      layers.forEach(layer => Object.setPrototypeOf(layer, prototype));
+      return { router, layers, prototype, match: prototype.match };
+    };
+    const reached = (router: Router, url: string) => {
+      const trace: string[] = [];
+      router({ method: 'GET', url, trace } as unknown as Request, {} as Response, () => undefined);
+      return trace;
+    };
+
+    const changes: Record<string, (router: ReturnType<typeof createRouter>) => void> = {
+      'match takes more than a path': ({ prototype, match }) => {
+        prototype.match = function (path) {
+          return match.call(this, path);
+        };
+        Object.defineProperty(prototype.match, 'length', { value: 2 });
+      },
+      'match also accepts longer paths': ({ prototype, match }) => {
+        prototype.match = function (path) {
+          return match.call(this, path) || match.call(this, path.replace(/\/[^/]*$/, ''));
+        };
+      },
+      'match throws': ({ prototype }) => {
+        prototype.match = function (path) {
+          throw new Error(path);
+        };
+      },
+      'match belongs to each layer': ({ layers, match }) => layers.forEach(layer => (layer.match = match)),
+      'layers are frozen': ({ layers }) => layers.forEach(layer => Object.freeze(layer)),
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      it(`leaves the router to Express if ${name}`, () => {
+        const plain = createRouter();
+        const indexed = createRouter();
+        change(plain);
+        change(indexed);
+        const before = indexed.layers.map(layer => Object.getOwnPropertyDescriptor(layer, 'match'));
+        indexRoutes(indexed.router);
+
+        expect(indexed.layers.map(layer => Object.getOwnPropertyDescriptor(layer, 'match'))).to.deep.equal(before);
+        for (const url of ['/users/new', '/users/new/x', '/none']) {
+          expect(reached(indexed.router, url), url).to.deep.equal(reached(plain.router, url));
+        }
+      });
+    }
+
+    it('matches copies of a layer like Express', () => {
+      const { router, layers } = createRouter();
+      indexRoutes(router);
+      const copies = express.Router();
+      (copies.stack as unknown as TestLayer[]).push(...layers.map(layer => Object.assign(Object.create(Object.getPrototypeOf(layer) as object) as TestLayer, layer)));
+
+      expect(reached(copies, '/users/new')).to.deep.equal(['/users/:id', '/users/new', '/:type/new']);
+    });
+
+    it('uses a match that is replaced later for every route', () => {
+      const { router, prototype, match } = createRouter();
+      indexRoutes(router);
+      reached(router, '/USERS/NEW');
+      prototype.match = function (path) {
+        return match.call(this, path.replace('/v1', ''));
+      };
+
+      expect(reached(router, '/v1/users/new')).to.deep.equal(['/users/:id', '/users/new', '/:type/new']);
+    });
+  });
+
   it('runs only the expressions of routes whose segments match', () => {
     const router = express.Router();
     const count = 500;
@@ -135,6 +218,7 @@ describe('Route index', () => {
     }
     const response: unknown = { end: () => undefined };
     indexRoutes(router);
+    runs = 0;
     router({ method: 'GET', url: `/items${count - 1}/1` } as Request, response as Response, () => undefined);
 
     expect(runs).to.equal(1);
