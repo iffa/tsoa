@@ -3,6 +3,7 @@ import isISO8601 from 'validator/lib/isISO8601.js';
 import { assertNever } from '../utils/assertNever';
 import { patternRegExp } from '../utils/patternRegExp';
 import { AdditionalProps } from './additionalProps';
+import { shortenPath } from './errorPath';
 import { RefRecursionGuard } from './refRecursionGuard';
 import { TsoaRoute, isDefaultForAdditionalPropertiesAllowed } from './tsoa-route';
 import { Tsoa } from '../metadataGeneration/tsoa';
@@ -286,6 +287,11 @@ export class ValidationService {
     }
   }
 
+  /** Forgets the values of an earlier validation. */
+  public reset(): void {
+    this.refRecursionGuard.clear();
+  }
+
   public hasCorrectJsType(value: any, type: 'object' | 'boolean' | 'number' | 'string', isBodyParam: boolean) {
     return !isBodyParam || this.config.bodyCoercion || typeof value === type;
   }
@@ -336,7 +342,7 @@ export class ValidationService {
       }
     }
 
-    const childPath = parent + name + '.';
+    const childPath = shortenPath(parent + name) + '.';
 
     for (const [key, nestedProperty] of propertyEntriesOf(nestedProperties)) {
       const validatedProp = this.ValidateParam(nestedProperty, value[key], key, fieldErrors, isBodyParam, childPath);
@@ -351,7 +357,7 @@ export class ValidationService {
       // An own "__proto__" key was already rejected above, unless extras are ignored. Then it is validated like any other key.
       const keys = Object.keys(value).filter(key => !Object.hasOwn(nestedProperties, key) && (key !== PROTOTYPE_KEY || propHandling === 'ignore'));
       keys.forEach(key => {
-        const validatedProp = this.ValidateParam(additionalProperties, value[key], key, fieldErrors, isBodyParam, childPath);
+        const validatedProp = this.ValidateParam(additionalProperties, value[key], shortenPath(key), fieldErrors, isBodyParam, childPath);
         // Add value from validator if it's not undefined or if value is required and unfedined is valid type
         if (validatedProp !== undefined || (additionalProperties.dataType === 'undefined' && additionalProperties.required)) {
           value[key] = validatedProp;
@@ -675,7 +681,7 @@ export class ValidationService {
     }
 
     const start = failures;
-    const childPath = parent + name + '.';
+    const childPath = shortenPath(parent + name) + '.';
     const arrayValue: unknown[] = Array.isArray(value)
       ? value.map((elementValue, index) => this.ValidateParam(schema, elementValue, `$${index}`, fieldErrors, isBodyParam, childPath))
       : [this.ValidateParam(schema, value, '$0', fieldErrors, isBodyParam, childPath)];
@@ -716,7 +722,7 @@ export class ValidationService {
     }
 
     const start = failures;
-    const childPath = parent + name + '.';
+    const childPath = shortenPath(parent + name) + '.';
     const validated: unknown[] = items.map((item, index) => this.ValidateParam(tuple.items[index] ?? tuple.rest!, item, `$${index}`, fieldErrors, isBodyParam, childPath));
 
     return failures > start ? undefined : validated;
@@ -1104,7 +1110,7 @@ export class ValidationService {
         return this.ValidateParam(modelDefinition.type, value, name, fieldErrors, isBodyParam, parent);
       }
 
-      const fieldPath = parent + name;
+      const fieldPath = shortenPath(parent + name);
 
       if (typeof value !== 'object' || value === null || Array.isArray(value)) {
         addFieldError(fieldErrors, fieldPath, {
@@ -1137,7 +1143,7 @@ export class ValidationService {
 
       const rejectExcessProperty = (key: string) => {
         if (propHandling === 'throw-on-extras') {
-          addFieldError(fieldErrors, `${fieldPath}.${key}`, {
+          addFieldError(fieldErrors, `${fieldPath}.${shortenPath(key)}`, {
             message: `"${key}" is an excess property and therefore is not allowed`,
             value: key,
           });
@@ -1170,12 +1176,12 @@ export class ValidationService {
       } else {
         Object.keys(value).forEach((key: string) => {
           if (isAnExcessProperty(key) && (key !== PROTOTYPE_KEY || propHandling === 'ignore')) {
-            const validatedValue = this.ValidateParam(additionalProperties, value[key], key, fieldErrors, isBodyParam, childPath);
+            const validatedValue = this.ValidateParam(additionalProperties, value[key], shortenPath(key), fieldErrors, isBodyParam, childPath);
             // Add value from validator if it's not undefined or if value is required and unfedined is valid type
             if (validatedValue !== undefined || (additionalProperties.dataType === 'undefined' && additionalProperties.required)) {
               value[key] = validatedValue;
             } else {
-              addFieldError(fieldErrors, `${fieldPath}.${key}`, {
+              addFieldError(fieldErrors, `${fieldPath}.${shortenPath(key)}`, {
                 message: `No matching model found in additionalProperties to validate ${key}`,
                 value: key,
               });

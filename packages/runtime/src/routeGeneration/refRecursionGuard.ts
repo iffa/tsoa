@@ -34,6 +34,10 @@ export class RefRecursionGuard {
     }
   }
 
+  public clear(): void {
+    this.refsInProgress.clear();
+  }
+
   private sourceOf(value: unknown): unknown {
     if (typeof value !== 'object' || value === null) {
       return value;
