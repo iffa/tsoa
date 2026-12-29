@@ -1,0 +1,17 @@
+packages:
+  - packages/*
+  - tests
+  - tests/esm
+
+savePrefix: ''
+minimumReleaseAge: 0
+
+update:
+  githubActions: true
+
+overrides:
+  typescript: npm:@typescript/typescript6@6.0.2
+
+# esbuild's install script is only a fallback for a missing platform binary.
+allowBuilds:
+  esbuild: false

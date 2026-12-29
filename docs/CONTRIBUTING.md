@@ -27,7 +27,7 @@ We also accept suggestions in the issue tracker.
 
 ## General
 
-Use Node 24.11 or newer and enable Corepack. Before submitting a change, run `yarn install --immutable`, `yarn build`, `yarn check`, and `yarn test`.
+Use the Node version in `.nvmrc` and pnpm 12. Before submitting a change, run `pnpm install`, `pnpm build`, `pnpm test`, and `pnpm check`, in that order.
 
 If you have a bugfix or new feature that you would like to contribute to tsoa, please find or open an issue about it first. Talk about what you would like to do. It may be that somebody is already working on it, or that there are particular issues that you should know about before implementing the change.
 
@@ -74,7 +74,7 @@ Your pull request should:
 
 `@iffa/tsoa`, `@iffa/tsoa-cli` and `@iffa/tsoa-runtime` share one version.
 
-1. Set the new `version` in `packages/runtime`, `packages/cli` and `packages/tsoa`, run `yarn install`, and commit as `chore: release <version>` on `master`.
+1. Set the new `version` in `packages/runtime`, `packages/cli` and `packages/tsoa`, and commit as `chore: release <version>` on `master`.
 2. Run the **Release** workflow from the Actions tab. It builds, checks and publishes the three packages with provenance. Versions already on npm are skipped.
 
-The workflow publishes through npm trusted publishing (OIDC). Each package lists `iffa/tsoa` and `release.yml` as its trusted publisher in its npm settings. An `NPM_TOKEN` repository secret takes precedence over OIDC when it is set.
+The workflow publishes through npm trusted publishing (OIDC). Each package lists `iffa/tsoa` and `release.yml` as its trusted publisher in its npm settings.

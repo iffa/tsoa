@@ -4,7 +4,7 @@ This repository is a personal fork of [lukeautry/tsoa](https://github.com/lukeau
 
 ## Relationship to upstream
 
-The fork has been largely refactored and rewritten since it branched from upstream in December 2025. Express 5 is the only framework (koa and hapi are gone), output is ESM, and the toolchain is TypeScript 6, Yarn 4 and tsdown. Many fixes and features exist only here.
+The fork has been largely refactored and rewritten since it branched from upstream in December 2025. Express 5 is the only framework (koa and hapi are gone), output is ESM, and the toolchain is TypeScript 6, pnpm 12 and tsdown. Many fixes and features exist only here.
 
 Parity with upstream is not a goal. Assume upstream code, docs and issues describe a different codebase until you have checked the fork. The goal is to stay roughly in sync: take upstream fixes and features that matter for the fork, and skip the rest.
 
@@ -19,7 +19,7 @@ The `upstream` remote points at lukeautry/tsoa. Find the last sync in `git log -
 
 ## Verification
 
-`yarn build` comes before `yarn test`, and `yarn test` before `yarn check`. Tests import the built packages, and type-aware lint reads route files that the tests generate. CI runs the same order on Linux, macOS and Windows. Keep paths and line endings platform-neutral.
+`pnpm build` comes before `pnpm test`, and `pnpm test` before `pnpm check`. Tests import the built packages, and type-aware lint reads route files that the tests generate. CI runs the same order on Linux.
 
 ## Contributing
 

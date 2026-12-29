@@ -57,8 +57,6 @@
 Version of the library: <!-- insert that here -->
 Version of NodeJS: <!-- insert that here -->
 
-- Confirm you were using yarn not npm: [ ]
-
 ## Detailed Description
 
 <!--- Provide a detailed description of the change or addition you are proposing -->
