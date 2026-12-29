@@ -306,7 +306,7 @@ export namespace Tsoa {
   export interface TupleType extends TypeBase {
     dataType: 'tuple';
     types: Type[];
-    /** How many leading elements are required, when some are optional. Otherwise every element is. */
+    /** How many elements are required, when it isn't the number of `types`: some are optional, or more follow a rest element. */
     minItems?: number;
     restType?: Type;
   }

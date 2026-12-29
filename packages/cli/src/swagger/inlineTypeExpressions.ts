@@ -89,8 +89,10 @@ export function inlineTypeExpressions<T extends Swagger.Spec>(spec: T, metadata:
       .filter(([name]) => !expressions.has(name))
       .map(([name, schema]) => [name, isObject(schema) ? visit(schema, false, name) : schema]),
   );
-  const cleanSpec = { ...root, components: { ...root.components, schemas: cleanSchemas } };
-  return transform(cleanSpec) as T;
+  // The schemas are resolved already, so only the rest of the spec is left. The empty object keeps their place in the key order.
+  const cleanSpec = transform({ ...root, components: { ...root.components, schemas: {} } }) as typeof root;
+  cleanSpec.components!.schemas = cleanSchemas;
+  return cleanSpec;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

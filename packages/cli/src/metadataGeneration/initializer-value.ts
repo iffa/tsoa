@@ -16,6 +16,11 @@ export function isNonUndefinedInitializerValue(value: InitializerValue): value i
   }
 }
 
+const readClock = new WeakSet<ts.TypeChecker>();
+
+/** Whether a value that came from this checker's program was the time of the run, such as `new Date()` in an example. */
+export const dependsOnClock = (typeChecker: ts.TypeChecker) => readClock.has(typeChecker);
+
 export function getInitializerValue(initializer?: ts.Expression | ts.ImportSpecifier, typeChecker?: ts.TypeChecker, type?: Tsoa.Type): InitializerValue | DefinedInitializerValue {
   if (!initializer || !typeChecker) {
     return;
@@ -64,14 +69,11 @@ export function getInitializerValue(initializer?: ts.Expression | ts.ImportSpeci
       const ident = newExpression.expression as ts.Identifier;
 
       if (ident.text === 'Date') {
-        let date = new Date();
-        if (newExpression.arguments) {
-          const newArguments = newExpression.arguments.filter(args => args.kind !== undefined);
-          const argsValue = newArguments.map(args => getInitializerValue(args, typeChecker));
-          if (argsValue.length > 0) {
-            date = Reflect.construct(Date, argsValue);
-          }
+        const argsValue = (newExpression.arguments ?? []).filter(args => args.kind !== undefined).map(args => getInitializerValue(args, typeChecker));
+        if (argsValue.length === 0) {
+          readClock.add(typeChecker);
         }
+        const date: Date = Reflect.construct(Date, argsValue);
         const dateString = date.toISOString();
         if (type && type.dataType === 'date') {
           return dateString.split('T')[0];

@@ -5,7 +5,7 @@
 {{#if useSecurity}}
 import type { TsoaRoute } from '@iffa/tsoa-runtime';
 {{/if}}
-import { fetchMiddlewares, lazyModels, ExpressTemplateService{{#if useSecurity}}, failureToReport, isAnonymousFallback{{/if}} } from '@iffa/tsoa-runtime';
+import { fetchMiddlewares, indexRoutes, lazyModels, ExpressTemplateService{{#if useSecurity}}, failureToReport, isAnonymousFallback{{/if}} } from '@iffa/tsoa-runtime';
 {{#each controllers}}
 import { {{name}} } from '{{modulePath}}';
 {{/each}}
@@ -55,6 +55,8 @@ export function RegisterRoutes(app: Router) {
             {{#if security.length}}
             authenticateMiddleware({{json security}}),
             {{/if}}
+            ...fetchMiddlewares<RequestHandler>({{controllerName}}),
+            ...fetchMiddlewares<RequestHandler>({{controllerName}}.prototype.{{name}}),
             {{#if uploadFile}}
             upload.fields([
                 {{#each uploadFileName}}
@@ -67,11 +69,12 @@ export function RegisterRoutes(app: Router) {
                 {{/each}}
             ]),
             {{/if}}
-            ...fetchMiddlewares<RequestHandler>({{controllerName}}),
-            ...fetchMiddlewares<RequestHandler>({{controllerName}}.prototype.{{name}}),
             templateService.createHandler({{controllerName}}, '{{name}}', {{successStatus}}, {{{jsonString parameters}}}),
         );
     {{/each}}
+    {{#if routes.length}}
+    indexRoutes(app);
+    {{/if}}
 
 
     {{#if useSecurity}}

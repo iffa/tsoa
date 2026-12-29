@@ -3,6 +3,7 @@ import YAML from 'yaml';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import { Config, RoutesConfig, SpecConfig, Tsoa } from '@iffa/tsoa-runtime';
+import { GenerationCache } from './metadataGeneration/generationCache';
 import { MetadataGenerator } from './metadataGeneration/metadataGenerator';
 import { generateRoutes } from './module/generate-routes';
 import { generateSpec } from './module/generate-spec';
@@ -390,7 +391,16 @@ export async function generateSpecAndRoutes(args: SwaggerArgs, metadata?: Tsoa.M
 
     if (!metadata) {
       const tsconfigPath = MetadataGenerator.resolveTsconfigPath(config.entryFile);
-      metadata = new MetadataGenerator(config.entryFile, compilerOptions, config.ignore, config.controllerPathGlobs, config.spec.rootSecurity, config.defaultNumberType, tsconfigPath).Generate();
+      metadata = new MetadataGenerator(
+        config.entryFile,
+        compilerOptions,
+        config.ignore,
+        config.controllerPathGlobs,
+        config.spec.rootSecurity,
+        config.defaultNumberType,
+        tsconfigPath,
+        GenerationCache.open(config.entryFile, config.controllerPathGlobs),
+      ).Generate();
     }
 
     await Promise.all([generateRoutes(routesConfig, compilerOptions, config.ignore, metadata), generateSpec(swaggerConfig, compilerOptions, config.ignore, metadata)]);

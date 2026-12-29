@@ -1,13 +1,16 @@
 import { Config, Tsoa } from '@iffa/tsoa-runtime';
 import { minimatch } from 'minimatch';
 import * as path from 'path';
+import { format } from 'util';
 import * as ts from 'typescript';
 import { createProgram, forEachChild, isClassDeclaration, type ClassDeclaration, type CompilerOptions, type Program, type TypeChecker } from 'typescript';
 import { getDecorators } from '../utils/decoratorUtils';
 import { importClassesFromDirectories } from '../utils/importClassesFromDirectories';
 import { ControllerGenerator } from './controllerGenerator';
 import { GenerateMetadataError } from './exceptions';
-import { createNativeDeclarationHost } from './nativeDeclarations';
+import { GenerationCache } from './generationCache';
+import { dependsOnClock } from './initializer-value';
+import { compilerPath, createOverlayHost, readNativeProject } from './nativeDeclarations';
 import { TypeResolver } from './typeResolver';
 import { routePath, routeSignature } from '../utils/routePaths';
 
@@ -16,26 +19,58 @@ const EMPTY_FILES_LIST = 18002;
 
 export class MetadataGenerator {
   public readonly controllerNodes = new Array<ClassDeclaration>();
-  public readonly typeChecker: TypeChecker;
-  private readonly program: Program;
+  private readonly rootFiles: string[];
+  private readonly compilerOptions: CompilerOptions;
+  private readonly warnings: string[] = [];
+  /** The tsconfig and those it extends. */
+  private readonly configFiles: string[] = [];
+  private openProgram?: Program;
+  /** Null when the native compiler can't read the project. */
+  private native?: ReturnType<typeof readNativeProject> | null;
   private referenceTypeMap: Tsoa.ReferenceTypeMap = {};
   private modelDefinitionPosMap: { [name: string]: Array<{ fileName: string; pos: number }> } = {};
   private expressionOrigNameMap: Record<string, string> = {};
 
   constructor(
     entryFile: string,
-    compilerOptions?: CompilerOptions,
+    private readonly overrides?: CompilerOptions,
     private readonly ignorePaths?: string[],
     controllers?: string[],
     private readonly rootSecurity: Tsoa.Security[] = [],
     public readonly defaultNumberType: NonNullable<Config['defaultNumberType']> = 'double',
-    tsconfigPath?: string,
+    private readonly tsconfigPath?: string,
+    /** Keeps declarations and metadata for the next run. */
+    private readonly cache?: GenerationCache,
   ) {
     TypeResolver.clearCache();
-    const resolvedOptions = tsconfigPath ? this.resolveCompilerOptionsFromTsconfig(tsconfigPath, compilerOptions) : compilerOptions || {};
-    const rootFiles = controllers ? this.resolveControllerFiles(controllers) : [entryFile];
-    this.program = createProgram(rootFiles, resolvedOptions, createNativeDeclarationHost(rootFiles, resolvedOptions, compilerOptions, tsconfigPath));
-    this.typeChecker = this.program.getTypeChecker();
+    this.compilerOptions = tsconfigPath ? this.resolveCompilerOptionsFromTsconfig(tsconfigPath, overrides) : overrides || {};
+    this.rootFiles = controllers ? this.resolveControllerFiles(controllers) : [entryFile];
+  }
+
+  private get program(): Program {
+    if (!this.openProgram) {
+      const native = this.nativeProject;
+      this.openProgram = createProgram(this.rootFiles, this.compilerOptions, native && createOverlayHost(native.overlay, this.compilerOptions));
+      // Reading decorators needs the parent links that the checker sets.
+      this.openProgram.getTypeChecker();
+    }
+    return this.openProgram;
+  }
+
+  private get nativeProject() {
+    if (this.native === undefined) {
+      this.native = this.readNativeProject() ?? null;
+    }
+    return this.native ?? undefined;
+  }
+
+  private readNativeProject() {
+    const settings = [this.compilerOptions, this.overrides, this.rootFiles, this.ignorePaths, this.rootSecurity, this.defaultNumberType];
+    return readNativeProject(this.rootFiles, this.compilerOptions, this.overrides, this.tsconfigPath, (project, version) => this.cache?.restore(project, [version, ...settings], this.configFiles));
+  }
+
+  public get typeChecker(): TypeChecker {
+    return this.program.getTypeChecker();
   }
 
   /**
@@ -53,8 +88,13 @@ export class MetadataGenerator {
     if (configFile.error) {
       throw new GenerateMetadataError(ts.flattenDiagnosticMessageText(configFile.error.messageText, '\n'));
     }
-    const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, path.dirname(tsconfigPath), undefined, tsconfigPath);
-    // tsoa picks its own root files, so a config without inputs still supplies valid options.
+    // tsoa picks its own root files, so it doesn't look for the config's inputs, and a config without any still supplies valid options.
+    this.configFiles.push(tsconfigPath);
+    const readFile = (fileName: string) => {
+      this.configFiles.push(fileName);
+      return ts.sys.readFile(fileName);
+    };
+    const parsed = ts.parseJsonConfigFileContent(configFile.config, { ...ts.sys, readFile, readDirectory: () => [] }, path.dirname(tsconfigPath), undefined, tsconfigPath);
     const errors = parsed.errors.filter(error => error.code !== NO_INPUTS_FOUND && error.code !== EMPTY_FILES_LIST);
     if (errors.length) {
       throw new GenerateMetadataError(`Invalid tsconfig '${tsconfigPath}':\n${errors.map(error => ts.flattenDiagnosticMessageText(error.messageText, '\n')).join('\n')}`);
@@ -62,7 +102,25 @@ export class MetadataGenerator {
     return { ...parsed.options, ...(overrides?.paths && { pathsBasePath: process.cwd() }), ...overrides };
   }
 
+  /** Prints a warning, and again on every run that reuses this one's metadata. */
+  public Warn(...details: unknown[]) {
+    console.warn(...details);
+    this.warnings.push(format(...details));
+  }
+
   public Generate(): Tsoa.Metadata {
+    const native = this.nativeProject;
+    const stored = native && this.cache?.metadata(native.project, native.overlay);
+    const metadata = stored ?? this.readMetadata();
+    if (native) {
+      const { project } = native;
+      const filesRead = () => this.program.getSourceFiles().map(file => compilerPath(file.fileName));
+      this.cache?.save(project, stored ? undefined : { metadata, warnings: this.warnings, filesRead: filesRead(), reusable: !dependsOnClock(this.typeChecker) });
+    }
+    return metadata;
+  }
+
+  private readMetadata(): Tsoa.Metadata {
     this.extractNodeFromProgramSourceFiles();
 
     const controllers = this.buildControllers();

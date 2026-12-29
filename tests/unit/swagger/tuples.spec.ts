@@ -28,6 +28,42 @@ describe('Tuples', () => {
       expect(properties.namedRest).to.not.have.property('maxItems');
     });
 
+    const text = { $ref: '#/components/schemas/TupleText' };
+    const string = { type: 'string' };
+    const number = { type: 'number', format: 'double' };
+    const boolean = { type: 'boolean' };
+    const closed = (prefixItems: object[], minItems = prefixItems.length) => ({ type: 'array', prefixItems, minItems, maxItems: prefixItems.length, items: false });
+    const spreads: Array<[description: string, name: string, expected: object]> = [
+      ['a tuple before an element', 'first', closed([number, text])],
+      ['a tuple after an element', 'last', closed([text, number])],
+      ['a named tuple', 'named', closed([text, number])],
+      ['a tuple that ends with an optional element', 'optionalLast', closed([boolean, string, number], 2)],
+      ['an optional element before a required one', 'optionalFirst', closed([string, number, boolean])],
+      ['a tuple with a rest element', 'openLast', { type: 'array', prefixItems: [boolean, string], minItems: 2, items: number }],
+      ['an alias of an array', 'array', { type: 'array', prefixItems: [number], minItems: 1, items: text }],
+      ['tuples that spread tuples', 'nested', closed([number, boolean, number])],
+      ['a union of tuples', 'choice', { anyOf: [closed([number, boolean]), closed([text, number, boolean])] }],
+      ['an element after a rest element', 'afterRest', { type: 'array', prefixItems: [boolean], minItems: 2, items: { anyOf: [text, number] } }],
+      ['a tuple that ends with a required element', 'requiredAfterRest', { type: 'array', prefixItems: [boolean], minItems: 2, items: { anyOf: [string, number] } }],
+      ['a rest element that comes first', 'onlyAfterRest', { type: 'array', minItems: 1, items: { anyOf: [string, number] } }],
+    ];
+    for (const [description, name, expected] of spreads) {
+      it(`resolves ${description}`, () => {
+        expect(JSON.parse(JSON.stringify(schemas.SpreadModel.properties![name]))).to.deep.equal(expected);
+      });
+    }
+
+    it('resolves a spread type parameter', () => {
+      expect(schemas['Appended_TupleHead_']).to.deep.include(closed([number, text]));
+      // TypeScript doesn't require an element between two rest elements.
+      expect(schemas['Around_string-Array.TupleOpenStart_']).to.deep.include({ minItems: 1, items: { anyOf: [string, boolean, number] } });
+    });
+
+    it('resolves a tuple that is spread inside itself', () => {
+      const [item] = JSON.parse(JSON.stringify(schemas.TupleCycle.prefixItems)) as [{ properties: { next: object } }];
+      expect(item.properties.next).to.deep.equal(closed([string, {}]));
+    });
+
     it('names a generic instantiation after the order of its tuple elements', () => {
       expect(schemas['TupleBox__string.number__'].properties!.value).to.deep.include({ prefixItems: [{ type: 'string' }, { type: 'number', format: 'double' }] });
       expect(schemas['TupleBox__number.string__'].properties!.value).to.deep.include({ prefixItems: [{ type: 'number', format: 'double' }, { type: 'string' }] });
@@ -40,17 +76,17 @@ describe('Tuples', () => {
 
   describe('runtime validation', () => {
     const models = new DefaultRouteGenerator(metadata, { entryFile: '', routesDir: '', noImplicitAdditionalProperties: 'silently-remove-extras', bodyCoercion: false }).buildModels();
-    const property = (name: string): TsoaRoute.PropertySchema => {
-      const model = models.TupleModel;
+    const property = (name: string, modelName = 'TupleModel'): TsoaRoute.PropertySchema => {
+      const model = models[modelName];
       if (model.dataType !== 'refObject') {
-        throw new Error('TupleModel should be a refObject');
+        throw new Error(`${modelName} should be a refObject`);
       }
       return model.properties[name];
     };
-    const validate = (name: string, value: unknown) => {
+    const validate = (name: string, value: unknown, modelName?: string) => {
       const fieldErrors: FieldErrors = {};
       const result = new ValidationService(models, { noImplicitAdditionalProperties: 'silently-remove-extras', bodyCoercion: false }).ValidateParam(
-        property(name),
+        property(name, modelName),
         value,
         name,
         fieldErrors,
@@ -74,6 +110,13 @@ describe('Tuples', () => {
 
     it('rejects extra items when there is no rest element', () => {
       expect(validate('optional', ['a', 1, 2]).fieldErrors['body.optional'].message).to.equal('maxItems 2');
+    });
+
+    it('validates the elements of a spread tuple at their own positions', () => {
+      expect(validate('first', [1, 'abc'], 'SpreadModel')).to.deep.equal({ result: [1, 'abc'], fieldErrors: {} });
+      expect(validate('first', [1, 'a'], 'SpreadModel').fieldErrors).to.have.all.keys('body.first.$1');
+      expect(validate('afterRest', [true, 'abc', 'def', 1], 'SpreadModel').fieldErrors).to.deep.equal({});
+      expect(validate('afterRest', [true], 'SpreadModel').fieldErrors['body.afterRest'].message).to.equal('minItems 2');
     });
 
     it('reports an invalid item under its index', () => {

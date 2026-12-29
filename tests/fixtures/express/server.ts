@@ -25,6 +25,7 @@ import '../controllers/noExtendsController';
 import '../controllers/subresourceController';
 
 import '../controllers/middlewaresExpressController';
+import '../controllers/uploadMiddlewareController';
 import '../controllers/middlewaresHierarchyController';
 
 import { RegisterRoutes } from './routes';

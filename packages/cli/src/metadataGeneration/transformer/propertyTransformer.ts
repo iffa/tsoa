@@ -1,5 +1,5 @@
 import type { Token, InterfaceDeclaration, ClassDeclaration, PropertyDeclaration, ParameterDeclaration, ConstructorDeclaration, TypeElement, ClassElement, PropertySignature } from 'typescript';
-import { NodeFlags, NodeBuilderFlags, SyntaxKind, isInterfaceDeclaration, isPropertyDeclaration, isConstructorDeclaration, isPropertySignature } from 'typescript';
+import { NodeFlags, NodeBuilderFlags, SyntaxKind, isInterfaceDeclaration, isPropertyDeclaration, isConstructorDeclaration, isPrivateIdentifier, isPropertySignature } from 'typescript';
 import { Tsoa } from '@iffa/tsoa-runtime';
 
 import { Transformer } from './transformer';
@@ -30,7 +30,14 @@ export class PropertyTransformer extends Transformer {
 
     const properties: Array<PropertyDeclaration | ParameterDeclaration> = [];
     for (const member of node.members) {
-      if (!isIgnored(member) && isPropertyDeclaration(member) && !this.hasStaticModifier(member) && this.hasPublicModifier(member) && resolver.getPropertyName(member) !== undefined) {
+      if (
+        !isIgnored(member) &&
+        isPropertyDeclaration(member) &&
+        !isPrivateIdentifier(member.name) &&
+        !this.hasStaticModifier(member) &&
+        this.hasPublicModifier(member) &&
+        resolver.getPropertyName(member) !== undefined
+      ) {
         properties.push(member);
       }
     }
@@ -47,7 +54,7 @@ export class PropertyTransformer extends Transformer {
   }
 
   private propertyFromSignature(resolver: TypeResolver, propertySignature: PropertySignature, overrideToken?: OverrideToken): Tsoa.Property {
-    throwUnless(propertySignature.type, new GenerateMetadataError(`No valid type found for property declaration.`));
+    throwUnless(propertySignature.type, () => new GenerateMetadataError(`No valid type found for property declaration.`));
 
     let required = !propertySignature.questionToken;
     if (overrideToken && overrideToken.kind === SyntaxKind.MinusToken) {
@@ -77,14 +84,15 @@ export class PropertyTransformer extends Transformer {
   private propertyFromDeclaration(resolver: TypeResolver, propertyDeclaration: PropertyDeclaration | ParameterDeclaration, overrideToken?: OverrideToken): Tsoa.Property {
     let typeNode = propertyDeclaration.type;
 
-    const tsType = resolver.current.typeChecker.getTypeAtLocation(propertyDeclaration);
+    const tsType = resolver.instantiate(resolver.current.typeChecker.getTypeAtLocation(propertyDeclaration));
 
     if (!typeNode) {
       // Type is from initializer
       typeNode = resolver.current.typeChecker.typeToTypeNode(tsType, undefined, NodeBuilderFlags.NoTruncation)!;
     }
 
-    const type = new TypeResolver(typeNode, resolver.current, propertyDeclaration, resolver.context, tsType).resolve();
+    // An optional property's type has an `undefined` that its annotation doesn't.
+    const type = new TypeResolver(typeNode, resolver.current, propertyDeclaration, resolver.context, propertyDeclaration.type ? undefined : tsType).resolve();
 
     let required = !propertyDeclaration.questionToken && !propertyDeclaration.initializer;
     if (overrideToken && overrideToken.kind === SyntaxKind.MinusToken) {

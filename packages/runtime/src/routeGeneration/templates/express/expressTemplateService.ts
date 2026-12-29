@@ -37,6 +37,9 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
    */
   private static readonly parameterLists = new WeakMap<object, TsoaRoute.ParameterSchema[]>();
 
+  /** Responses a stream was piped to. `headersSent` stays false until its first chunk. */
+  private static readonly streaming = new WeakSet<ExResponse>();
+
   private getParameters(args: Record<string, TsoaRoute.ParameterSchema>): TsoaRoute.ParameterSchema[] {
     let parameters = ExpressTemplateService.parameterLists.get(args);
 
@@ -91,7 +94,9 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
   getValidatedArgs(params: ExpressValidationArgsParameters): any[] {
     const { args, request, response } = params;
 
+    this.validationService.reset();
     const fieldErrors: FieldErrors = {};
+    const readQueryValue = this.createQueryReader(request);
     const values = this.getParameters(args).map(param => {
       const name = param.name;
       switch (param.in) {
@@ -103,7 +108,7 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
           return this.validationService.ValidateParam(param, value, name, fieldErrors, false, undefined);
         }
         case 'query':
-          return this.validationService.ValidateParam(param, request.query[name], name, fieldErrors, false, undefined);
+          return this.validationService.ValidateParam(param, readQueryValue(name), name, fieldErrors, false, undefined);
         case 'queries':
           return this.validationService.ValidateParam(param, request.query, name, fieldErrors, false, undefined);
         case 'path':
@@ -163,6 +168,25 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
   }
 
   /**
+   * Express parses the query string on every read of `request.query`, so query parameters share one
+   * read. Validation changes nested values in place, so a name that was already handed out is read
+   * again. `@Queries()` changes the object itself and reads its own.
+   */
+  private createQueryReader(request: ExRequest): (name: string) => unknown {
+    const usedNames = new Set<string>();
+    let query: ExRequest['query'] | undefined;
+
+    return name => {
+      if (query === undefined || usedNames.has(name)) {
+        query = request.query;
+        usedNames.clear();
+      }
+      usedNames.add(name);
+      return query[name];
+    };
+  }
+
+  /**
    * body-parser represents an absent request body as an empty object, so an optional
    * `@Body()` would be validated against `{}` and fail on its required properties. An empty
    * plain object reads as absent only when the request carried no payload - a client that
@@ -201,7 +225,15 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
     let { headers } = params;
     headers = headers || {};
 
-    if (response.headersSent) {
+    const stream: Readable | undefined = typeof data?.pipe === 'function' && typeof data._read === 'function' ? data : undefined;
+
+    if (response.headersSent || ExpressTemplateService.streaming.has(response)) {
+      if (stream) {
+        this.discardStream(stream, response);
+      }
+      return;
+    }
+    if (response.destroyed && !stream) {
       return;
     }
     const restoreResponse = this.captureResponseState(response, Object.keys(headers));
@@ -212,9 +244,9 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
     const contentType = response.get('Content-Type');
     const isJsonResponse = contentType?.includes('json') ?? false;
 
-    if (data && typeof data.pipe === 'function' && data.readable && typeof data._read === 'function') {
+    if (stream) {
       response.status(statusCode || 200);
-      this.pipeStream(data as Readable, response, restoreResponse, next);
+      this.pipeStream(stream, response, restoreResponse, next);
     } else if (data === undefined || (data === null && !isJsonResponse)) {
       response.status(statusCode || 204).end();
     } else if (data instanceof Uint8Array) {
@@ -243,12 +275,26 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
   }
 
   /**
+   * Destroys a stream that will never be sent, once the response is done. A stream that is
+   * already flowing has another consumer, such as an earlier responder call, and is left alone.
+   */
+  private discardStream(stream: Readable, response: ExResponse) {
+    if (stream.readableFlowing !== null) {
+      return;
+    }
+    stream.on('error', () => {});
+    finished(response, () => stream.destroy());
+  }
+
+  /**
    * stream.pipeline destroys the response as soon as the source fails, which leaves the error
    * handler nothing to answer with. An error before any data goes to next; after that the
    * response is destroyed, so the client sees a truncated transfer.
    */
   private pipeStream(stream: Readable, response: ExResponse, restoreResponse: () => void, next?: ExNext) {
-    stream.on('error', (error: Error) => {
+    const { streaming } = ExpressTemplateService;
+    const fail = (error: Error) => {
+      streaming.delete(response);
       stream.unpipe(response);
       if (!response.headersSent && next) {
         restoreResponse();
@@ -256,6 +302,16 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
         return;
       }
       response.destroy();
+    };
+
+    streaming.add(response);
+    stream.on('error', fail);
+    // Covers a stream that closes without an 'error' event, or failed before it got here. Some
+    // older streams emit 'close' while they still have data to send; those are not destroyed.
+    finished(stream, { writable: false }, error => {
+      if (error && stream.destroyed && !response.destroyed && streaming.has(response)) {
+        fail(error);
+      }
     });
     finished(response, () => stream.destroy());
     stream.pipe(response);
