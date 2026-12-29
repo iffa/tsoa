@@ -923,10 +923,34 @@ describe('Recursive unions and intersections', () => {
     const validate = (value: object) => service.ValidateParam({ dataType: 'union', subSchemas: [{ ref: 'Note' }, { ref: 'Leaf' }] }, value, 'body', {}, true) as unknown;
     const note = { data: { rows: [1] } };
 
-    expect(() => validate(nest(20_000, note, child => ({ child })))).to.throw(RangeError);
+    // The smaller depths run out while validating, the larger ones already while copying the value.
+    for (const depth of [2_000, 3_000, 4_000, 20_000]) {
+      expect(() => validate(nest(depth, note, child => ({ child })))).to.throw(RangeError);
 
-    const validated = validate(note) as typeof note;
-    expect(validated).to.deep.equal(note);
-    expect(validated.data).not.to.equal(note.data);
+      const validated = validate(note) as typeof note;
+      expect(validated).to.deep.equal(note);
+      expect(validated.data).not.to.equal(note.data);
+    }
+  });
+
+  it('starts every value with an empty recursion guard', () => {
+    const json: TsoaRoute.Models = { Json: { dataType: 'refAlias', type: { dataType: 'union', subSchemas: [{ dataType: 'string' }, { dataType: 'array', array: { ref: 'Json' } }] } } };
+    const service = new ValidationService(json, { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false });
+    const errors: FieldErrors = {};
+    const validate = () => service.ValidateParam({ ref: 'Json', required: true }, ['text'], 'body', errors, true) as unknown;
+
+    const guard = service['refRecursionGuard'] as { leave: (value: unknown, ref: string) => void };
+    const leave = guard.leave.bind(guard);
+    guard.leave = (value, ref) => {
+      if (value === 'text') {
+        throw new Error('interrupted');
+      }
+      leave(value, ref);
+    };
+    expect(validate).to.throw('interrupted');
+    Reflect.deleteProperty(guard, 'leave');
+
+    expect(validate()).to.deep.equal(['text']);
+    expect(errors).to.deep.equal({});
   });
 });
