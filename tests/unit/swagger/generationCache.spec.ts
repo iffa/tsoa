@@ -2,9 +2,11 @@ import { GenerationCache } from '@iffa/tsoa-cli/metadataGeneration/generationCac
 import { MetadataGenerator } from '@iffa/tsoa-cli/metadataGeneration/metadataGenerator';
 import { expect } from 'chai';
 import 'mocha';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join, resolve } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import type { CompilerOptions } from 'typescript';
 
 const tests = resolve(import.meta.dirname, '../..');
 
@@ -28,20 +30,16 @@ describe('Generation cache', () => {
   });
   afterEach(() => rmSync(directory, { recursive: true, force: true }));
 
-  const generate = (cache?: GenerationCache) =>
-    new MetadataGenerator(join(directory, 'nativeController.ts'), undefined, undefined, undefined, [], 'double', join(tests, 'tsconfig.json'), cache).Generate();
+  const generate = (cache?: GenerationCache, compilerOptions?: CompilerOptions) =>
+    new MetadataGenerator(join(directory, 'nativeController.ts'), compilerOptions, undefined, undefined, [], 'double', join(tests, 'tsconfig.json'), cache).Generate();
 
   /** Generates with the cache and without it, expects the same metadata, and reports whether the cache supplied it. */
-  const run = async () => {
+  const run = async (compilerOptions?: CompilerOptions) => {
     // A file that changed right before a run isn't trusted yet.
     await setTimeout(50);
     const cache = new ObservedCache(join(directory, 'cache'));
-    const metadata = generate(cache);
-    const fresh = generate();
-    if (cache.reused) {
-      fresh.controllers.forEach(controller => controller.methods.forEach(method => delete method.sourceLine));
-      metadata.controllers.forEach(controller => controller.methods.forEach(method => delete method.sourceLine));
-    }
+    const metadata = generate(cache, compilerOptions);
+    const fresh = generate(undefined, compilerOptions);
     expect(metadata).to.deep.equal(fresh);
     return cache.reused;
   };
@@ -101,6 +99,53 @@ describe('Generation cache', () => {
     writeFileSync(join(directory, 'service.ts'), "export const makeThing = (flag: boolean) => ({ flag });\nexport const loadWidget = async () => ({ id: 'x' });\n");
     expect(await run()).to.equal(false);
   }).timeout(30_000);
+
+  for (const [extension, compilerOptions] of [
+    ['d.ts', undefined],
+    ['js', { allowJs: true }],
+  ] as const) {
+    it(`generates again after an edit behind a .${extension} file`, async () => {
+      const bridge = { 'd.ts': "export declare const made: ReturnType<typeof import('./hidden').make>;\n", js: "import { make } from './hidden';\nexport const made = make();\n" };
+      writeFileSync(join(directory, 'hidden.ts'), 'export const make = () => ({ first: 1 });\n');
+      writeFileSync(join(directory, `bridge.${extension}`), bridge[extension]);
+      writeFileSync(join(directory, 'relay.ts'), "import { made } from './bridge';\nexport const relay = () => ({ made });\n");
+      edit('model.ts', '  id: string;', '  id: string;\n  relayed: ReturnType<typeof relay>;');
+      writeFileSync(join(directory, 'model.ts'), `import { relay } from './relay';\n${readFileSync(join(directory, 'model.ts'), 'utf8')}`);
+      await run(compilerOptions);
+      expect(await run(compilerOptions)).to.equal(true);
+      edit('hidden.ts', 'first', 'second');
+      expect(await run(compilerOptions)).to.equal(false);
+    }).timeout(30_000);
+  }
+
+  it('does not keep metadata that holds the time of the run', async () => {
+    edit('nativeController.ts', '@Query() color', '@Query() since: Date = new Date(), @Query() color');
+    await setTimeout(50);
+    generate(new GenerationCache(join(directory, 'cache')));
+    const cache = new ObservedCache(join(directory, 'cache'));
+    generate(cache);
+    expect(cache.reused).to.equal(false);
+  }).timeout(30_000);
+
+  it('does not trust a recent change time in whole seconds', async () => {
+    const { statSync } = fs;
+    const coarse = (...args: Parameters<typeof statSync>) => {
+      const stats = statSync(...args);
+      return stats && Object.assign(stats, { ctimeMs: Math.floor(Number(stats.ctimeMs) / 1000) * 1000 });
+    };
+    fs.statSync = coarse as typeof statSync;
+    syncBuiltinESMExports();
+    try {
+      expect(await run()).to.equal(false);
+      expect(await run()).to.equal(false);
+      await setTimeout(3000);
+      expect(await run()).to.equal(false);
+      expect(await run()).to.equal(true);
+    } finally {
+      fs.statSync = statSync;
+      syncBuiltinESMExports();
+    }
+  }).timeout(60_000);
 
   it('repeats warnings when it reuses metadata', async () => {
     edit('model.ts', '  id: string;', '  id: string;\n  /** Assumed to be a string */\n  key: keyof { [key: `a${string}`]: 1 };');

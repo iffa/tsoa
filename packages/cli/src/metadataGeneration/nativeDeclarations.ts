@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import * as path from 'node:path';
 import * as ts from 'typescript';
 
@@ -36,6 +36,12 @@ const loadNativeCompiler = (): NativeCompiler | undefined => {
 export const compilerPath = (fileName: string) => path.resolve(fileName).split(path.sep).join('/');
 
 export const isOverlayable = (fileName: string) => !fileName.includes('/node_modules/') && !fileName.endsWith('.d.ts') && /\.[cm]?tsx?$/.test(fileName);
+
+/** Any of the project's own files that can import another, which includes declaration files and JavaScript. */
+export const isOwnModule = (fileName: string) => !fileName.includes('/node_modules/') && /\.[cm]?[jt]sx?$/.test(fileName);
+
+/** Stands for an import that can't be followed. Every file that has one depends on whatever changed. */
+export const UNKNOWN_FILE = '';
 
 /** tsoa reads decorators and class property initializers from the source, and declarations drop both. */
 const needsSource = (text: string) => /^\s*@\w/m.test(text) || /^\s*(export\s+)?(default\s+)?(abstract\s+)?class\s/m.test(text);
@@ -201,6 +207,17 @@ function constantValueImports(sourceFile: ts.SourceFile) {
   return importsOf(sourceFile, read);
 }
 
+/** The line of every method with decorators, by class and method name. */
+function methodLines(sourceFile: ts.SourceFile) {
+  const lines = new Map<string, number>();
+  for (const statement of sourceFile.statements.filter(ts.isClassDeclaration)) {
+    for (const member of statement.members.filter(ts.isMethodDeclaration).filter(method => ts.getDecorators(method))) {
+      lines.set(`${statement.name?.text}.${member.name.getText()}`, sourceFile.getLineAndCharacterOfPosition(member.getStart()).line + 1);
+    }
+  }
+  return lines;
+}
+
 function importsOf(sourceFile: ts.SourceFile, read: ReadonlySet<string>) {
   return sourceFile.statements
     .filter(ts.isImportDeclaration)
@@ -212,7 +229,7 @@ function importsOf(sourceFile: ts.SourceFile, read: ReadonlySet<string>) {
 export interface FileRecord {
   /** Hash of the source. */
   hash: string;
-  /** Files that the source imports. */
+  /** The project's files that the source imports, and `UNKNOWN_FILE` when it has an import that can't be followed. */
   imports?: string[];
   source?: {
     usesSource: boolean;
@@ -221,6 +238,7 @@ export interface FileRecord {
     constants: string[];
     /** Files that its own constants read. */
     values: string[];
+    methodLines: ReadonlyMap<string, number>;
   };
   declared?: {
     /** The emit couldn't name a type. */
@@ -246,6 +264,8 @@ const hidesTypes = (declarations: string) => /\bclass\s+\w+\s*</.test(declaratio
 export class NativeProject {
   private readonly known: ReadonlySet<string>;
   private readonly resolutions: ts.ModuleResolutionCache;
+  /** Parsed files whose declarations haven't been read yet. */
+  private readonly sourceFiles = new Map<string, ts.SourceFile>();
 
   constructor(
     private readonly program: NativeProgram,
@@ -274,8 +294,8 @@ export class NativeProject {
     return (this.record(fileName).imports ??= this.resolveImports(ts.sys.readFile(fileName) ?? '', fileName));
   }
 
-  sourceOf(fileName: string, parsed?: ts.SourceFile) {
-    return (this.record(fileName).source ??= this.describeSource(parsed ?? this.parse(fileName)));
+  sourceOf(fileName: string) {
+    return (this.record(fileName).source ??= this.describeSource(this.parse(fileName)));
   }
 
   /** Emits the declarations of the files that have none yet, in one call. */
@@ -290,7 +310,8 @@ export class NativeProject {
     const declarations = new Map([...output.outputFiles.values()].map(file => [file.sourceFileName, file.text]));
     for (const fileName of missing) {
       const parsed = this.parse(fileName);
-      const { usesSource } = this.sourceOf(fileName, parsed);
+      const { usesSource } = this.sourceOf(fileName);
+      this.sourceFiles.delete(fileName);
       const declared = failed.has(fileName) ? undefined : declarations.get(fileName);
       if (declared === undefined) {
         this.record(fileName).declared = { failed: failed.has(fileName), signature: hashText(parsed.text), imports: this.importsOf(fileName) };
@@ -310,17 +331,20 @@ export class NativeProject {
   }
 
   private parse(fileName: string) {
-    return parse(fileName, ts.sys.readFile(fileName) ?? '');
+    const sourceFile = this.sourceFiles.get(fileName) ?? parse(fileName, ts.sys.readFile(fileName) ?? '');
+    this.sourceFiles.set(fileName, sourceFile);
+    return sourceFile;
   }
 
   private describeSource(parsed: ts.SourceFile) {
     const usesSource = needsSource(parsed.text);
-    const resolve = (specifiers: string[]) => this.resolve(specifiers, parsed.fileName);
+    const resolve = (specifiers: string[]) => this.resolve(specifiers, parsed.fileName).filter(isOverlayable);
     return {
       usesSource,
       documentsKeys: documentsInitializerKeys(parsed),
       constants: usesSource ? resolve(constantImports(parsed)) : [],
       values: resolve(constantValueImports(parsed)),
+      methodLines: usesSource ? methodLines(parsed) : new Map<string, number>(),
     };
   }
 
@@ -335,7 +359,9 @@ export class NativeProject {
     const resolved = new Set<string>();
     for (const specifier of specifiers) {
       const fileName = ts.resolveModuleName(specifier, from, this.options, ts.sys, this.resolutions).resolvedModule?.resolvedFileName;
-      if (fileName && isOverlayable(fileName)) {
+      if (fileName ? isOverlayable(fileName) && !this.has(fileName) : !isBuiltin(specifier)) {
+        resolved.add(UNKNOWN_FILE);
+      } else if (fileName && isOwnModule(fileName)) {
         resolved.add(fileName);
       }
     }
@@ -356,7 +382,7 @@ export function collectOverlay(project: NativeProject, rootFiles: readonly strin
 
   const follow = (imports: readonly string[], next: Set<string>) => {
     for (const imported of imports) {
-      if (project.has(imported) && !seen.has(imported)) {
+      if (isOverlayable(imported) && project.has(imported) && !seen.has(imported)) {
         seen.add(imported);
         next.add(imported);
       }
@@ -390,7 +416,8 @@ export function collectOverlay(project: NativeProject, rootFiles: readonly strin
   };
 
   while (frontier.length > 0) {
-    project.declare(frontier);
+    // The rest are read from their source.
+    project.declare(frontier.filter(fileName => !keepSource.has(fileName) && !carriesDocumentedKeys(fileName)));
     const next = new Set<string>();
 
     for (const fileName of frontier) {

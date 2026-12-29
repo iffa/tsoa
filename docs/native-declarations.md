@@ -23,11 +23,15 @@ With tsrs installed, the CLI keeps declarations and metadata in `node_modules/.c
 
 An edited file's declarations are emitted again. If they come out the same, nothing else is. If they differ, so are those of the files that can see them, which is the rule TypeScript's own incremental builds use. tsoa then compares everything the checker would read with the last run, and resolves types again only when something differs.
 
+Every run compares the contents of all the files it depends on, so changing a file's times can't hide an edit. A file with an import that tsoa can't follow counts as affected by every change.
+
 These start over from nothing:
 
-- another version of tsoa, TypeScript or tsrs
-- other compiler options or tsoa settings that affect metadata
+- another version of tsoa, TypeScript, tsrs or Node, or another time zone
+- a change to the tsconfig or one it extends, or to tsoa settings that affect metadata
 - a source file added or removed
 - a change to a dependency's types, a `package.json` or a lockfile
+
+Metadata isn't kept when it holds the time of the run, such as `new Date()` in an example, or when a file changed during the run.
 
 Set `TSOA_CACHE=off` to turn the cache off. Delete the directory to clear it. In CI it only helps when the job keeps `node_modules/.cache` between runs.

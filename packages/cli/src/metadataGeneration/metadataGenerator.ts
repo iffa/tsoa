@@ -9,6 +9,7 @@ import { importClassesFromDirectories } from '../utils/importClassesFromDirector
 import { ControllerGenerator } from './controllerGenerator';
 import { GenerateMetadataError } from './exceptions';
 import { GenerationCache } from './generationCache';
+import { dependsOnClock } from './initializer-value';
 import { compilerPath, createOverlayHost, readNativeProject } from './nativeDeclarations';
 import { TypeResolver } from './typeResolver';
 import { routePath, routeSignature } from '../utils/routePaths';
@@ -21,6 +22,8 @@ export class MetadataGenerator {
   private readonly rootFiles: string[];
   private readonly compilerOptions: CompilerOptions;
   private readonly warnings: string[] = [];
+  /** The tsconfig and those it extends. */
+  private readonly configFiles: string[] = [];
   private openProgram?: Program;
   private native?: ReturnType<typeof readNativeProject>;
   private referenceTypeMap: Tsoa.ReferenceTypeMap = {};
@@ -55,7 +58,7 @@ export class MetadataGenerator {
 
   private readNativeProject() {
     const settings = [this.compilerOptions, this.overrides, this.rootFiles, this.ignorePaths, this.rootSecurity, this.defaultNumberType];
-    return readNativeProject(this.rootFiles, this.compilerOptions, this.overrides, this.tsconfigPath, (project, version) => this.cache?.restore(project, [version, ...settings]));
+    return readNativeProject(this.rootFiles, this.compilerOptions, this.overrides, this.tsconfigPath, (project, version) => this.cache?.restore(project, [version, ...settings], this.configFiles));
   }
 
   public get typeChecker(): TypeChecker {
@@ -78,7 +81,12 @@ export class MetadataGenerator {
       throw new GenerateMetadataError(ts.flattenDiagnosticMessageText(configFile.error.messageText, '\n'));
     }
     // tsoa picks its own root files, so it doesn't look for the config's inputs, and a config without any still supplies valid options.
-    const parsed = ts.parseJsonConfigFileContent(configFile.config, { ...ts.sys, readDirectory: () => [] }, path.dirname(tsconfigPath), undefined, tsconfigPath);
+    this.configFiles.push(tsconfigPath);
+    const readFile = (fileName: string) => {
+      this.configFiles.push(fileName);
+      return ts.sys.readFile(fileName);
+    };
+    const parsed = ts.parseJsonConfigFileContent(configFile.config, { ...ts.sys, readFile, readDirectory: () => [] }, path.dirname(tsconfigPath), undefined, tsconfigPath);
     const errors = parsed.errors.filter(error => error.code !== NO_INPUTS_FOUND && error.code !== EMPTY_FILES_LIST);
     if (errors.length) {
       throw new GenerateMetadataError(`Invalid tsconfig '${tsconfigPath}':\n${errors.map(error => ts.flattenDiagnosticMessageText(error.messageText, '\n')).join('\n')}`);
@@ -98,13 +106,8 @@ export class MetadataGenerator {
     const metadata = stored ?? this.readMetadata();
     if (this.native) {
       const { project } = this.native;
-      const unlisted = () =>
-        this.program
-          .getSourceFiles()
-          .filter(file => !this.isDefaultLibrary(file))
-          .map(file => compilerPath(file.fileName))
-          .filter(fileName => !project.has(fileName));
-      this.cache?.save(project, stored ? undefined : { metadata, warnings: this.warnings, unlisted: unlisted() });
+      const filesRead = () => this.program.getSourceFiles().map(file => compilerPath(file.fileName));
+      this.cache?.save(project, stored ? undefined : { metadata, warnings: this.warnings, filesRead: filesRead(), reusable: !dependsOnClock(this.typeChecker) });
     }
     return metadata;
   }

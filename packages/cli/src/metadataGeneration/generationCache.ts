@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as v8 from 'node:v8';
 import * as ts from 'typescript';
-import { hashText, isOverlayable, type FileRecord, type NativeProject, type Overlay } from './nativeDeclarations';
+import { compilerPath, hashText, isOverlayable, isOwnModule, UNKNOWN_FILE, type FileRecord, type NativeProject, type Overlay } from './nativeDeclarations';
 
 interface Result {
   /** Hash of every text the checker read from the project. */
@@ -14,24 +14,18 @@ interface Result {
   exactKey: string;
   warnings: string[];
   metadata: Tsoa.Metadata;
-  /** Files that the checker read and tsrs didn't list, because the two resolve some imports differently, with their hashes. */
-  unlisted: ReadonlyArray<readonly [fileName: string, hash: string]>;
-}
-
-interface Environment {
-  /** Hash of the file system's word for the files, which is cheaper than their contents. */
-  stamp: string;
-  contents: string;
+  /** Files that the checker read and the key doesn't cover, with their hashes. The compilers resolve some imports differently. */
+  others: ReadonlyArray<readonly [fileName: string, hash: string | undefined]>;
 }
 
 interface StoredRecord extends FileRecord {
-  stamp?: string;
   /** Whether the file declares something that files see without importing it. */
   global: boolean;
 }
 
 interface Stored {
-  environment: Environment;
+  /** Hash of everything besides the project's own files. */
+  environment: string;
   records: Map<string, StoredRecord>;
   result?: Result;
 }
@@ -62,12 +56,10 @@ function read(fileName: string) {
   }
 }
 
-const hashFile = (fileName: string) => hashText(read(fileName) ?? '');
-
-/** Changes whenever the file does. No program can set a file's change time. */
-const stampOf = (fileName: string) => {
-  const stats = fs.statSync(fileName, { throwIfNoEntry: false });
-  return stats && `${stats.ino}:${stats.size}:${stats.ctimeMs}`;
+/** Undefined for a file that doesn't exist. */
+const hashFile = (fileName: string) => {
+  const content = read(fileName);
+  return content && hashText(content);
 };
 
 const CHECKSUM_LENGTH = 32;
@@ -145,7 +137,7 @@ function refresh(project: NativeProject, records: ReadonlyMap<string, StoredReco
 
   const invert = (importsOf: (fileName: string) => readonly string[]) => {
     const inverted = new Map<string, string[]>();
-    for (const fileName of project.records.keys()) {
+    for (const fileName of project.fileNames.filter(isOwnModule)) {
       for (const imported of importsOf(fileName)) {
         const list = inverted.get(imported);
         if (list) {
@@ -174,7 +166,7 @@ function refresh(project: NativeProject, records: ReadonlyMap<string, StoredReco
     if (!reachesEveryFile) {
       importers ??= invert(fileName => project.importsOf(fileName));
       const seenBy = invert(fileName => project.record(fileName).declared?.imports ?? project.importsOf(fileName));
-      const visible = new Set(changed);
+      const visible = new Set([...changed, UNKNOWN_FILE]);
       for (const fileName of visible) {
         seenBy.get(fileName)?.forEach(importer => visible.add(importer));
         importers.get(fileName)?.forEach(importer => outdated.add(importer));
@@ -192,11 +184,12 @@ function refresh(project: NativeProject, records: ReadonlyMap<string, StoredReco
 /** Keeps declarations and metadata on disk, so a run only repeats the work that an edit can change. */
 export class GenerationCache {
   private readonly started = Date.now();
-  private records: Stored['records'] = new Map();
-  private environment?: Environment;
+  private readonly records: Stored['records'] = new Map();
+  private environment?: string;
   private environmentFiles: string[] = [];
   private result?: Result;
   private current?: Pick<Result, 'key' | 'exactKey'>;
+  private overlaid: Overlay = new Map();
   private dirty = true;
 
   constructor(private readonly file: string) {}
@@ -209,53 +202,36 @@ export class GenerationCache {
     return modules && process.env.TSOA_CACHE !== 'off' ? new GenerationCache(path.join(modules, '.cache', 'tsoa', hashText(JSON.stringify([process.cwd(), entry])))) : undefined;
   }
 
-  /** Restores the declarations that are still right for the project's files. */
-  restore(project: NativeProject, settings: unknown) {
+  /** Restores the declarations that are still right for the project's files. It compares contents, because a file's times can lie. */
+  restore(project: NativeProject, settings: unknown, configFiles: readonly string[]) {
     const stored = this.load();
-    this.environmentFiles = environmentFiles(project.fileNames);
-    const hashEnvironment = (describe: (fileName: string) => unknown) => hashText(JSON.stringify([ts.version, settings, project.fileNames, this.environmentFiles.map(describe)]));
-    const stamp = hashEnvironment(stampOf);
-    this.environment =
-      stored?.environment.stamp === stamp
-        ? stored.environment
-        : {
-            stamp,
-            contents: hashEnvironment(fileName => {
-              const content = read(fileName);
-              return content && hashText(content);
-            }),
-          };
-    const previous: Stored['records'] = stored?.environment.contents === this.environment.contents ? stored.records : new Map();
+    this.environmentFiles = [...environmentFiles(project.fileNames), ...configFiles];
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    this.environment = hashText(JSON.stringify([ts.version, process.version, timeZone, settings, project.fileNames, this.environmentFiles.map(hashFile)]));
+    const previous: Stored['records'] = stored?.environment === this.environment ? stored.records : new Map();
     this.result = previous.size > 0 ? stored?.result : undefined;
-    this.dirty = this.environment !== stored?.environment;
 
-    const records: Stored['records'] = new Map();
     const edited: string[] = [];
     for (const fileName of project.fileNames.filter(isOverlayable)) {
-      const stamp = stampOf(fileName);
+      const source = read(fileName) ?? Buffer.alloc(0);
+      const hash = hashText(source);
       let record = previous.get(fileName);
-      if (!record || record.stamp !== stamp) {
-        this.dirty = true;
-        const source = read(fileName) ?? Buffer.alloc(0);
-        const hash = hashText(source);
-        if (record?.hash === hash) {
-          record.stamp = stamp;
-        } else {
-          edited.push(fileName);
-          record = { hash, stamp, global: declaresGlobals(source.toString()) };
-        }
+      if (record?.hash !== hash) {
+        edited.push(fileName);
+        record = { hash, global: declaresGlobals(source.toString()) };
       }
-      records.set(fileName, record);
+      this.records.set(fileName, record);
       project.records.set(fileName, record);
     }
-    this.records = records;
+    this.dirty = previous.size === 0 || edited.length > 0;
     if (previous.size > 0 && edited.length > 0) {
-      refresh(project, records, edited, previous);
+      refresh(project, this.records, edited, previous);
     }
   }
 
   /** The metadata of the last run, when the checker would read the same texts again. */
   metadata(project: NativeProject, overlay: Overlay): Tsoa.Metadata | undefined {
+    this.overlaid = overlay;
     const files = [...overlay.keys()].sort();
     const keyOf = (hash: (fileName: string) => string) => hashText(files.map(fileName => `${fileName}\0${hash(fileName)}`).join('\n'));
     this.current = {
@@ -265,27 +241,36 @@ export class GenerationCache {
     const { result, current } = this;
     const moved = result?.exactKey !== current.exactKey;
     // A warning names a line, so it's only right for the same lines.
-    if (!result || result.key !== current.key || result.unlisted.some(([fileName, hash]) => hashFile(fileName) !== hash) || (moved && result.warnings.length > 0)) {
+    if (!result || result.key !== current.key || result.others.some(([fileName, hash]) => hashFile(fileName) !== hash) || (moved && result.warnings.length > 0)) {
       return undefined;
     }
-    result.warnings.forEach(warning => console.warn(warning));
-    if (moved) {
-      result.metadata.controllers.forEach(controller => controller.methods.forEach(method => delete method.sourceLine));
+    for (const { location, name, methods } of moved ? result.metadata.controllers : []) {
+      const lines = project.record(compilerPath(location)).source?.methodLines;
+      for (const method of methods) {
+        method.sourceLine = lines?.get(`${name}.${method.name}`);
+        if (method.sourceLine === undefined) {
+          return undefined;
+        }
+      }
     }
+    result.warnings.forEach(warning => console.warn(warning));
     return result.metadata;
   }
 
-  /** Stores the run's work. Pass no metadata when the stored one still applies. */
-  save(project: NativeProject, fresh?: Pick<Result, 'metadata' | 'warnings'> & { unlisted: readonly string[] }) {
+  /** Stores the run's work. Pass no metadata when the stored one still applies, and mark metadata that another run can't use. */
+  save(project: NativeProject, fresh?: Pick<Result, 'metadata' | 'warnings'> & { filesRead: readonly string[]; reusable: boolean }) {
     if ((!this.dirty && !fresh) || !this.current || !this.environment) {
       return;
     }
-    // A file that changed during the run may have been read before and after the change. Some clocks for change times lag a little.
-    const isSettled = (fileName: string) => (fs.statSync(fileName, { throwIfNoEntry: false })?.ctimeMs ?? 0) < this.started - 20;
-    if (![...project.fileNames, ...this.environmentFiles, ...(fresh?.unlisted ?? [])].every(isSettled)) {
+    const others = fresh?.filesRead.filter(fileName => !this.overlaid.has(fileName) && (isOverlayable(fileName) || !project.has(fileName))) ?? [];
+    if (![...project.fileNames, ...this.environmentFiles, ...others].every(fileName => this.isSettled(fileName))) {
       return;
     }
-    const result = fresh ? { ...this.current, ...fresh, unlisted: fresh.unlisted.map(fileName => [fileName, hashFile(fileName)] as const) } : this.result;
+    let { result } = this;
+    if (fresh) {
+      const { metadata, warnings, reusable } = fresh;
+      result = reusable ? { ...this.current, metadata, warnings, others: others.map(fileName => [fileName, hashFile(fileName)] as const) } : undefined;
+    }
     const stored: Stored = { environment: this.environment, records: this.records, result };
     // Two runs at once can mix their writes, and a killed run leaves half of one. `load` rejects both.
     const temporary = `${this.file}.tmp`;
@@ -298,6 +283,15 @@ export class GenerationCache {
     } catch {
       // Without a cache the next run takes longer, and that's all.
     }
+  }
+
+  /**
+   * Whether a file is the same as before the run. One that changed during it may have been read before and
+   * after the change. Some clocks for change times lag a little, and some file systems only keep whole seconds.
+   */
+  private isSettled(fileName: string) {
+    const changed = fs.statSync(fileName, { throwIfNoEntry: false })?.ctimeMs ?? 0;
+    return changed < this.started - (changed % 1000 === 0 ? 2000 : 20);
   }
 
   private load(): Stored | undefined {
