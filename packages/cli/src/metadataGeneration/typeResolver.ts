@@ -521,7 +521,7 @@ export class TypeResolver {
           // Warn on nonsense (`number`, `typeof Symbol.iterator`)
           if (type.types.find(t => !t.isLiteral()) !== undefined) {
             const problems = type.types.filter(t => !t.isLiteral()).map(t => typeChecker.typeToString(t));
-            console.warn(new GenerateMetaDataWarning(`Skipped non-literal type(s) ${problems.join(', ')}`, typeNode).toString());
+            this.current.Warn(new GenerateMetaDataWarning(`Skipped non-literal type(s) ${problems.join(', ')}`, typeNode).toString());
           }
 
           const stringMembers = literalValues.filter(v => typeof v == 'string');
@@ -553,7 +553,7 @@ export class TypeResolver {
           throw new GenerateMetadataError(`TypeOperator 'keyof' on node produced a never type`, typeNode);
         } else if (this.hasFlag(type, ts.TypeFlags.TemplateLiteral)) {
           //Now assumes template literals as string
-          console.warn(new GenerateMetaDataWarning(`Template literals are assumed as strings`, typeNode).toString());
+          this.current.Warn(new GenerateMetaDataWarning(`Template literals are assumed as strings`, typeNode).toString());
           return {
             dataType: 'string',
           };
@@ -1038,7 +1038,7 @@ export class TypeResolver {
 
     const warning = new GenerateMetaDataWarning(`This kind (${arg.kind}) is unhandled, so the type will be any, and no type conflict checks will made`, arg);
 
-    console.warn(warning.toString());
+    this.current.Warn(warning.toString());
     return 'any';
   }
 
