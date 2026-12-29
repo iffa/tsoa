@@ -1,4 +1,7 @@
 #!/usr/bin/env node
-import { runCLI } from './cli';
+import { enableCompileCache } from 'node:module';
+
+enableCompileCache();
+const { runCLI } = await import('./cli');
 
 await runCLI();

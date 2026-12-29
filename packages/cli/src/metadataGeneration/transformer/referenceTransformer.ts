@@ -93,7 +93,7 @@ export class ReferenceTransformer extends Transformer {
       description: resolver.getNodeDescription(declaration),
       refName: refTypeName,
       format: resolver.getNodeFormat(declaration),
-      type: new TypeResolver(declaration.type, resolver.current, declaration, resolver.context, resolver.referencer || referencer).resolve(),
+      type: new TypeResolver(declaration.type, resolver.current, declaration, resolver.context, referencer).resolve(),
       validators: getPropertyValidators(declaration) || {},
       deprecated: isExistJSDocTag(declaration, tag => tag.tagName.text === 'deprecated'),
       ...(example !== undefined && { example }),
