@@ -5,6 +5,7 @@ import { patternRegExp } from '../utils/patternRegExp';
 import { AdditionalProps } from './additionalProps';
 import { BranchMemo, maskPath } from './branchMemo';
 import { shortenPath } from './errorPath';
+import { Literal, MAX_WALKED_LITERALS, literalIndexOf } from './literalIndex';
 import { RefRecursionGuard } from './refRecursionGuard';
 import { TsoaRoute, isDefaultForAdditionalPropertiesAllowed } from './tsoa-route';
 import { Tsoa } from '../metadataGeneration/tsoa';
@@ -243,6 +244,8 @@ interface UnionTraits {
   discriminator: UnionDiscriminator | undefined;
   /** Whether a member can branch again, which is when branches repeat each other's work. */
   nestsBranches: boolean;
+  /** How many members come before the first that isn't a literal. */
+  leadingLiterals: number;
   /** The index of the last member that can match an object. */
   lastObjectMember: number;
 }
@@ -254,6 +257,7 @@ export class ValidationService {
     private readonly refRecursionGuard = new RefRecursionGuard(),
     private readonly branchMemo = new BranchMemo(),
     private readonly unionTraits = new WeakMap<TsoaRoute.PropertySchema, UnionTraits>(),
+    private readonly independentParts = new WeakMap<TsoaRoute.PropertySchema[], TsoaRoute.RefObjectModelSchema[][] | null>(),
   ) {}
 
   public ValidateParam(property: TsoaRoute.PropertySchema, rawValue: any, name = '', fieldErrors: FieldErrors, isBodyParam: boolean, parent = '') {
@@ -618,12 +622,16 @@ export class ValidationService {
   }
 
   /** The member that a value equals, or that its text equals where values are coerced. */
-  private findEnumMember(value: unknown, members: Array<string | number | boolean | null> | undefined, isBodyParam: boolean): string | number | boolean | null | undefined {
-    const match = members?.find(member => member === value);
-    if (match !== undefined || value === null || value === undefined || typeof value === 'object' || (isBodyParam && !this.config.bodyCoercion)) {
-      return match;
+  private findEnumMember(value: unknown, members: Literal[] | undefined, isBodyParam: boolean): Literal | undefined {
+    if (members && members.length > MAX_WALKED_LITERALS) {
+      return literalIndexOf(members, () => [members]).find(value, this.comparesText(value, isBodyParam));
     }
-    return members?.find(member => String(member) === String(value));
+    const match = members?.find(member => member === value);
+    return match !== undefined || !this.comparesText(value, isBodyParam) ? match : members?.find(member => String(member) === String(value));
+  }
+
+  private comparesText(value: unknown, isBodyParam: boolean): boolean {
+    return value !== null && value !== undefined && typeof value !== 'object' && (!isBodyParam || !!this.config.bodyCoercion);
   }
 
   public validateDate(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: DateValidator, parent = '') {
@@ -879,6 +887,16 @@ export class ValidationService {
       );
     }
 
+    // A union often lists its literals first, and one of them wins over every later member.
+    const literalCount = value === undefined || property.subSchemas.length <= MAX_WALKED_LITERALS ? 0 : this.getUnionTraits(property).leadingLiterals;
+    if (literalCount > MAX_WALKED_LITERALS) {
+      const subSchemas = property.subSchemas;
+      const literal = literalIndexOf(subSchemas, () => subSchemas.slice(0, literalCount).map(member => member.enums ?? [])).find(value, this.comparesText(value, isBodyParam));
+      if (literal !== undefined) {
+        return literal;
+      }
+    }
+
     // A declared null, directly or through aliases and nested unions, wins over coercive
     // members: `boolean | null` would otherwise coerce null to false.
     if (value === null && this.hasExplicitNull(property)) {
@@ -903,11 +921,12 @@ export class ValidationService {
       return this.ValidateParam(withUnionValidators(selected), this.cloneForBranch(value), name, fieldErrors, isBodyParam, parent);
     }
 
-    const subFieldErrors: Array<FieldErrors | undefined> = [];
+    const firstMember = literalCount > MAX_WALKED_LITERALS ? literalCount : 0;
+    const subFieldErrors: Array<FieldErrors | undefined> = firstMember ? new Array<undefined>(firstMember).fill(undefined) : [];
     const { visits } = this.branchMemo;
     let best: { value: any; retained: number } | undefined;
 
-    for (let index = 0; index < property.subSchemas.length; index++) {
+    for (let index = firstMember; index < property.subSchemas.length; index++) {
       const subSchema = property.subSchemas[index];
       // The members from here on may meet the nested branches that an earlier one validated.
       if (this.branchMemo.visits > visits) {
@@ -996,7 +1015,13 @@ export class ValidationService {
     let traits = this.unionTraits.get(property);
     if (!traits) {
       const nestsBranches = !!property.subSchemas?.some(member => (member.ref ? isBranchingRef(this.models, member.ref) : canBranch(this.models, member, new Set())));
-      traits = { discriminator: this.findUnionDiscriminator(property), nestsBranches, lastObjectMember: property.subSchemas?.findLastIndex(member => !isLiteralSchema(member)) ?? -1 };
+      const firstOther = property.subSchemas?.findIndex(member => !isLiteralSchema(member)) ?? -1;
+      traits = {
+        discriminator: this.findUnionDiscriminator(property),
+        nestsBranches,
+        leadingLiterals: firstOther === -1 ? (property.subSchemas?.length ?? 0) : firstOther,
+        lastObjectMember: property.subSchemas?.findLastIndex(member => !isLiteralSchema(member)) ?? -1,
+      };
       this.unionTraits.set(property, traits);
     }
     return traits;
@@ -1151,53 +1176,99 @@ export class ValidationService {
       return;
     }
 
-    const schemas = this.selfIntersectionCombinations(subSchemas.map(subSchema => this.toModelLike(subSchema)));
-
-    const getRequiredPropError = (schema: TsoaRoute.ModelSchema) => {
-      const requiredPropError = {};
-      const start = failures;
-      this.createChildValidationService({
-        noImplicitAdditionalProperties: 'ignore',
-      }).validateModel({
-        name,
-        value: this.cloneForBranch(value),
-        modelDefinition: schema,
-        fieldErrors: requiredPropError,
-        isBodyParam,
-        // The path only matters for reusing what the parts gave. Without a name, it would change which errors count.
-        parent: name && parent,
-      });
-      failures = start;
-      return requiredPropError;
-    };
-
-    const schemasWithRequiredProps = schemas.filter(schema => Object.keys(getRequiredPropError(schema)).length === 0);
-
+    const parts = this.getIndependentParts(subSchemas);
     if (this.config.noImplicitAdditionalProperties === 'ignore') {
       return { ...value, ...cleanValues };
     }
 
-    if (this.config.noImplicitAdditionalProperties === 'silently-remove-extras') {
-      if (schemasWithRequiredProps.length > 0) {
-        return cleanValues;
-      } else {
-        addFieldError(fieldErrors, parent + name, {
-          message: `Could not match intersection against any of the possible combinations: ${JSON.stringify(schemas.map(s => Object.keys(s.properties)))}`,
-          value,
-        });
-        return;
-      }
+    const validator = this.createChildValidationService({ noImplicitAdditionalProperties: 'ignore' });
+    const matches = (modelDefinition: TsoaRoute.RefObjectModelSchema) => {
+      const requiredPropError: FieldErrors = {};
+      const start = failures;
+      // The path only matters for reusing what the parts gave. Without a name, it would change which errors count.
+      validator.validateModel({ name, value: this.cloneForBranch(value), modelDefinition, fieldErrors: requiredPropError, isBodyParam, parent: name && parent });
+      failures = start;
+      return !hasFieldErrors(requiredPropError);
+    };
+
+    if (parts && this.matchesParts(parts, value, matches)) {
+      return cleanValues;
     }
 
-    if (schemasWithRequiredProps.length > 0 && schemasWithRequiredProps.some(schema => this.getExcessPropertiesFor(schema, Object.keys(value)).length === 0)) {
+    const schemas = this.selfIntersectionCombinations(subSchemas.map(subSchema => this.toModelLike(subSchema)));
+    const allowsExtras = this.config.noImplicitAdditionalProperties === 'silently-remove-extras';
+    if (!parts && schemas.some(schema => matches(schema) && (allowsExtras || this.getExcessPropertiesFor(schema, Object.keys(value)).length === 0))) {
       return cleanValues;
-    } else {
-      addFieldError(fieldErrors, parent + name, {
-        message: `Could not match intersection against any of the possible combinations: ${JSON.stringify(schemas.map(s => Object.keys(s.properties)))}`,
-        value,
-      });
-      return;
     }
+
+    addFieldError(fieldErrors, parent + name, {
+      message: `Could not match intersection against any of the possible combinations: ${JSON.stringify(schemas.map(s => Object.keys(s.properties)))}`,
+      value,
+    });
+    return;
+  }
+
+  /** Whether one model of every part matches the value, and together they allow all of its properties. */
+  private matchesParts(parts: TsoaRoute.RefObjectModelSchema[][], value: any, matches: (model: TsoaRoute.RefObjectModelSchema) => boolean): boolean {
+    if (this.config.noImplicitAdditionalProperties === 'silently-remove-extras') {
+      return parts.every(models => models.some(matches));
+    }
+
+    const matching = parts.map(models => models.filter(matches));
+    if (matching.some(models => models.length === 0)) {
+      return false;
+    }
+    const keys = Object.keys(value);
+    const areAllowed = (needed: string[]) => {
+      const allowed = matching.map((models, index) => {
+        const own = needed.filter(key => parts[index].some(model => propertyNamesOf(model.properties).has(key)));
+        return models.some(model => own.every(key => propertyNamesOf(model.properties).has(key))) ? own.length : -1;
+      });
+      return !allowed.includes(-1) && allowed.reduce((sum, count) => sum + count, 0) === needed.length;
+    };
+    return areAllowed(keys) || (matching.some(models => models.some(model => model.additionalProperties)) && !keys.includes(PROTOTYPE_KEY));
+  }
+
+  /**
+   * The models of each part of an intersection, when no two parts declare the same property and none has a schema for
+   * additional ones. A combination of such models matches a value exactly when each of them does.
+   */
+  private getIndependentParts(subSchemas: TsoaRoute.PropertySchema[]): TsoaRoute.RefObjectModelSchema[][] | null {
+    let parts = this.independentParts.get(subSchemas);
+    if (parts === undefined) {
+      let isIndependent = true;
+      const collect = (schema: TsoaRoute.PropertySchema): TsoaRoute.RefObjectModelSchema[][] => {
+        const model = schema.ref ? this.models[schema.ref] : undefined;
+        if (model?.dataType === 'refAlias') {
+          return collect(model.type);
+        }
+        if (schema.ref || schema.nestedProperties || !schema.subSchemas || (schema.dataType !== 'union' && schema.dataType !== 'intersection')) {
+          return [this.toModelLike(schema)];
+        }
+        const members = schema.subSchemas.map(collect);
+        if (schema.dataType === 'intersection') {
+          return members.flat();
+        }
+        // A member that is an intersection again can't be split into models.
+        isIndependent &&= members.every(({ length }) => length === 1);
+        return [members.flat(2)];
+      };
+
+      const collected = subSchemas.flatMap(collect);
+      const owners = new Map<string, number>();
+      collected.forEach((models, part) => {
+        for (const { properties, additionalProperties } of models) {
+          isIndependent &&= typeof additionalProperties !== 'object';
+          for (const property of Object.keys(properties)) {
+            isIndependent &&= (owners.get(property) ?? part) === part;
+            owners.set(property, part);
+          }
+        }
+      });
+      parts = isIndependent && collected.length > 0 ? collected : null;
+      this.independentParts.set(subSchemas, parts);
+    }
+    return parts;
   }
 
   private toModelLike(schema: TsoaRoute.PropertySchema): TsoaRoute.RefObjectModelSchema[] {
@@ -1402,7 +1473,7 @@ export class ValidationService {
    * @returns New ValidationService instance
    */
   private createChildValidationService(overrides: Partial<AdditionalProps> = {}): ValidationService {
-    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard, this.branchMemo, this.unionTraits);
+    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard, this.branchMemo, this.unionTraits, this.independentParts);
   }
 
   /** Validates against a union or intersection whose branches, at any depth, all read one copy of the value. */

@@ -1022,3 +1022,93 @@ describe('Work and results of unions, intersections and numbers', () => {
     expect(validate('double', 1e21)).to.equal(1e21);
   });
 });
+
+describe('Intersections of unions and long lists of literals', () => {
+  const text: TsoaRoute.PropertySchema = { dataType: 'string', required: true };
+  const objectWith = (...names: string[]): TsoaRoute.PropertySchema => ({ dataType: 'nestedObjectLiteral', nestedProperties: Object.fromEntries(names.map(name => [name, text])) });
+  const unionOf = (...subSchemas: TsoaRoute.PropertySchema[]): TsoaRoute.PropertySchema => ({ dataType: 'union', subSchemas });
+  const literal = (value: string | number | null): TsoaRoute.PropertySchema => ({ dataType: 'enum', enums: [value] });
+
+  const validate = (schema: TsoaRoute.PropertySchema, value: unknown, noImplicitAdditionalProperties: 'throw-on-extras' | 'silently-remove-extras' | 'ignore', bodyCoercion = false) => {
+    const errors: FieldErrors = {};
+    const result = new ValidationService({}, { noImplicitAdditionalProperties, bodyCoercion }).ValidateParam(schema, value, 'body', errors, true) as unknown;
+    return { result, errors };
+  };
+
+  const countModels = (run: () => void) => {
+    const { prototype } = ValidationService;
+    const original = Object.getOwnPropertyDescriptor(prototype, 'validateModel')!;
+    let count = 0;
+    Object.defineProperty(prototype, 'validateModel', {
+      ...original,
+      value(this: ValidationService, input: Parameters<ValidationService['validateModel']>[0]) {
+        count++;
+        return (original.value as ValidationService['validateModel']).call(this, input) as unknown;
+      },
+    });
+    try {
+      run();
+      return count;
+    } finally {
+      Object.defineProperty(prototype, 'validateModel', original);
+    }
+  };
+
+  for (const mode of ['throw-on-extras', 'silently-remove-extras', 'ignore'] as const) {
+    it(`does not validate every combination with ${mode}`, () => {
+      const indexes = Array.from({ length: 6 }, (_, index) => index);
+      const value = Object.fromEntries(indexes.map(index => [`b${index}`, 'x']));
+      const separate = indexes.map(index => unionOf(objectWith(`a${index}`), objectWith(`b${index}`), objectWith(`c${index}`)));
+      // The parts share a name, and the first combination matches.
+      const shared = indexes.map(index => unionOf(objectWith('b0', `b${index}`), objectWith(`a${index}`), objectWith(`c${index}`)));
+
+      for (const subSchemas of [separate, shared]) {
+        const models = countModels(() => expect(validate({ dataType: 'intersection', subSchemas }, value, mode)).to.deep.equal({ result: value, errors: {} }));
+        expect(models).to.be.at.most(3 * subSchemas.length);
+      }
+    });
+  }
+
+  it('only allows the properties of members that match together', () => {
+    const schema: TsoaRoute.PropertySchema = { dataType: 'intersection', subSchemas: [unionOf(objectWith('a'), objectWith('a', 'b')), objectWith('c')] };
+    const open: TsoaRoute.PropertySchema = { dataType: 'intersection', subSchemas: [objectWith('a'), { ...objectWith('c'), additionalProperties: true }] };
+
+    expect(validate(schema, { a: '1', b: '2', c: '3' }, 'throw-on-extras')).to.deep.equal({ result: { a: '1', b: '2', c: '3' }, errors: {} });
+    for (const value of [
+      { a: '1', b: 2, c: '3' },
+      { a: '1', c: '3', d: '4' },
+    ]) {
+      expect(validate(schema, value, 'throw-on-extras').errors.body.message).to.equal('Could not match intersection against any of the possible combinations: [["a","c"],["a","b","c"]]');
+    }
+    expect(validate(open, { a: '1', c: '3', d: '4' }, 'throw-on-extras').errors).to.deep.equal({});
+  });
+
+  it('finds a member of a long union without walking its literals', () => {
+    let reads = 0;
+    const literals = new Proxy([...Array.from({ length: 100 }, (_, index) => literal(`v${index}`)), literal(null)], {
+      get(target, key, receiver) {
+        reads++;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    const union: TsoaRoute.PropertySchema = { dataType: 'union', subSchemas: literals };
+    const service = new ValidationService({}, { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false });
+    const find = (value: unknown) => service.ValidateParam({ dataType: 'array', array: union }, [value], 'body', {}, true) as unknown;
+    find('v0');
+
+    for (const value of ['v99', null]) {
+      reads = 0;
+      expect(find(value)).to.deep.equal([value]);
+      expect(reads).to.be.lessThan(10);
+    }
+  });
+
+  it('coerces to the first literal with the text, and prefers an equal one next to it', () => {
+    const fill = Array.from({ length: 10 }, (_, index) => literal(`v${index}`));
+
+    expect(validate(unionOf(...fill, literal(1), literal('1')), '1', 'ignore', true).result).to.equal(1);
+    expect(validate(unionOf(...fill, literal(1), literal('1')), '1', 'ignore').result).to.equal('1');
+    expect(validate(unionOf(...fill, { dataType: 'enum', enums: [1, '1'] }), '1', 'ignore', true).result).to.equal('1');
+    expect(validate(unionOf(...fill, literal(null)), 'null', 'ignore', true).result).to.equal(null);
+  });
+});
