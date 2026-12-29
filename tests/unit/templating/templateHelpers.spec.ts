@@ -815,6 +815,7 @@ describe('Recursive unions and intersections', () => {
       properties: { op: text, child: { dataType: 'union', subSchemas: [{ ref: 'Filter' }, { dataType: 'array', array: { ref: 'Filter' } }] } },
       additionalProperties: false,
     },
+    Tree: { dataType: 'refObject', properties: {}, additionalProperties: { dataType: 'union', subSchemas: [{ ref: 'Tree' }, { dataType: 'array', array: { ref: 'Tree' } }] } },
   };
 
   /** Validation looks up a model each time it follows a ref, so this fails once the work stops being proportional to the input. */
@@ -855,6 +856,13 @@ describe('Recursive unions and intersections', () => {
         true,
       );
       expect(coerced.errors).to.have.keys('body.child');
+
+      const quoted = validate(
+        'Tree',
+        nest(30, { 'a"': 1 }, child => ({ 'a"': child })),
+        true,
+      );
+      expect(quoted.errors).to.have.keys('body.a"');
     });
   }
 
