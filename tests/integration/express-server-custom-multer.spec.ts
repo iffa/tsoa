@@ -56,7 +56,7 @@ describe('Express Server With custom multer', () => {
       return verifyRequest(
         app,
         (_err, res) => expect(res.body).to.equal('stopped'),
-        request => request.post(basePath + '/UploadMiddlewareTest').attach('wrongAttributeName', resolve(__dirname, '../package.json')),
+        request => request.post(basePath + '/UploadMiddlewareTest').set('Content-Type', 'multipart/form-data; boundary=x').send('--x\r\nincomplete'),
         403,
       );
     });
