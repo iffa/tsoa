@@ -91,6 +91,7 @@ export class ExpressTemplateService extends TemplateService<ExpressApiHandlerPar
   getValidatedArgs(params: ExpressValidationArgsParameters): any[] {
     const { args, request, response } = params;
 
+    this.validationService.reset();
     const fieldErrors: FieldErrors = {};
     const values = this.getParameters(args).map(param => {
       const name = param.name;
