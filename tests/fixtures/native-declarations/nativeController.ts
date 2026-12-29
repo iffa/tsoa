@@ -2,11 +2,16 @@ import { Controller, Get, Middlewares, Query, Route, Tags } from '@iffa/tsoa-run
 import { DEFAULT_LIMIT, ROUTE_NAME, TAG } from './constants';
 import { ClassModel, Color, Thing, Widget } from './model';
 import { NamedSignup } from './extendedSchema';
+import { versioned } from './mixin';
+import { Versioned } from './mixinConstant';
 import { Signup } from './schema';
 import { onlyInBody } from './onlyInBody';
 import { loadWidget, makeThing } from './service';
 
 const passThrough = (_req: unknown, _res: unknown, next: () => void) => next();
+
+export class ExtendsMixin extends versioned(ClassModel) {}
+export class ExtendsMixinConstant extends Versioned {}
 
 @Route(ROUTE_NAME)
 @Tags(TAG)
@@ -31,6 +36,16 @@ export class NativeController extends Controller {
   @Get('class')
   public async classModel(): Promise<ClassModel> {
     return new ClassModel();
+  }
+
+  @Get('mixin')
+  public async mixin(): Promise<ExtendsMixin> {
+    return new ExtendsMixin();
+  }
+
+  @Get('mixin-constant')
+  public async mixinConstant(): Promise<ExtendsMixinConstant> {
+    return new ExtendsMixinConstant();
   }
 
   @Get('thing')

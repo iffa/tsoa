@@ -322,7 +322,7 @@ export class ParameterGenerator {
           // Try to get the actual type from the type checker
           const actualType = this.current.typeChecker.getTypeAtLocation(typeNode);
           const typeNodeFromType = this.current.typeChecker.typeToTypeNode(actualType, undefined, ts.NodeBuilderFlags.NoTruncation) as ts.TypeNode;
-          const resolvedType = new TypeResolver(typeNodeFromType, this.current, parameter).resolve();
+          const resolvedType = new TypeResolver(typeNodeFromType, this.current, parameter, undefined, actualType).resolve();
 
           // Check if the resolved type is now acceptable
           if (resolvedType.dataType === 'refObject' || resolvedType.dataType === 'nestedObjectLiteral') {
@@ -349,7 +349,7 @@ export class ParameterGenerator {
         } catch (error) {
           // If resolution fails, log the error for debugging but continue with the original error
           // This helps developers understand why the type resolution failed
-          console.warn(`Failed to resolve complex type for @Queries('${parameterName}'):`, error);
+          this.current.Warn(`Failed to resolve complex type for @Queries('${parameterName}'):`, error);
           // Continue with the original error below
         }
       }
@@ -583,15 +583,10 @@ export class ParameterGenerator {
   }
 
   private getValidatedType(parameter: ts.ParameterDeclaration) {
-    let typeNode = parameter.type;
-    if (!typeNode) {
-      const type = this.current.typeChecker.getTypeAtLocation(parameter);
-      typeNode = this.current.typeChecker.typeToTypeNode(type, undefined, ts.NodeBuilderFlags.NoTruncation);
-    }
-    if (!typeNode) {
-      throw new GenerateMetadataError('Could not resolve the parameter type.', parameter);
-    }
-    return new TypeResolver(typeNode, this.current, parameter).resolve();
+    const resolver = parameter.type
+      ? new TypeResolver(parameter.type, this.current, parameter)
+      : TypeResolver.forInferredType(this.current.typeChecker.getTypeAtLocation(parameter), this.current, parameter);
+    return resolver.resolve();
   }
 
   private getQueryParameterIsHidden(parameter: ts.ParameterDeclaration) {

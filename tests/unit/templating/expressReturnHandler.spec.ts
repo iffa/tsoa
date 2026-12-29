@@ -2,7 +2,9 @@ import { Controller, ExpressTemplateService } from '@iffa/tsoa-runtime';
 import { expect } from 'chai';
 import express from 'express';
 import 'mocha';
-import { Readable } from 'node:stream';
+import { once } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
+import { setTimeout } from 'node:timers/promises';
 import request from 'supertest';
 
 describe('ExpressTemplateService response serialization', () => {
@@ -85,7 +87,7 @@ describe('ExpressTemplateService response serialization', () => {
         if (!started) {
           started = true;
           this.push('partial');
-          setTimeout(() => this.destroy(new Error('stream_test_error')), 20);
+          void setTimeout(20).then(() => this.destroy(new Error('stream_test_error')));
         }
       },
     });
@@ -161,5 +163,139 @@ describe('ExpressTemplateService stream errors before any data', () => {
     expect(res.status).to.equal(500);
     expect(res.headers['x-request-id']).to.equal('abc');
     expect(res.headers['content-disposition']).to.equal('inline');
+  });
+});
+
+describe('ExpressTemplateService abandoned responses and streams', () => {
+  const templateService = new ExpressTemplateService({}, { noImplicitAdditionalProperties: 'throw-on-extras', bodyCoercion: true });
+  const args = JSON.stringify({ respond: { in: 'res', name: 'respond', required: true }, req: { in: 'request', name: 'req', required: true } });
+
+  type Respond = (status: number, data: unknown, headers?: Record<string, string>) => void;
+  const csv = { 'Content-Type': 'text/csv' };
+
+  function serve(handle: (respond: Respond, req: express.Request) => unknown) {
+    class TestController extends Controller {
+      public handle(respond: Respond, req: express.Request) {
+        return handle(respond, req);
+      }
+    }
+    const app = express();
+    app.get('/', templateService.createHandler(TestController, 'handle', undefined, args));
+    app.use(((error: Error, _req, res, _next) => {
+      res.status(500).json({ message: error.message });
+    }) as express.ErrorRequestHandler);
+    return request(app as Parameters<typeof request>[0])
+      .get('/')
+      .timeout(1000);
+  }
+
+  // The first chunk arrives after the controller's return value has been handled.
+  const delayedStream = () =>
+    Readable.from(
+      (async function* () {
+        await setTimeout(10);
+        yield 'a';
+        yield 'b';
+      })(),
+    );
+
+  it('destroys a returned stream when the response was already answered', async () => {
+    const stream = delayedStream();
+    const res = await serve((_respond, req) => {
+      req.res!.status(503).end();
+      return stream;
+    });
+
+    expect(res.status).to.equal(503);
+    await setTimeout(10);
+    expect(stream.destroyed).to.equal(true);
+  });
+
+  it('sends a stream passed to the responder when the controller returns nothing', async () => {
+    const res = await serve(respond => respond(201, delayedStream(), csv));
+
+    expect(res.status).to.equal(201);
+    expect(res.text).to.equal('ab');
+  });
+
+  it('sends a stream once when it is both passed to the responder and returned', async () => {
+    const res = await serve(respond => {
+      const stream = delayedStream();
+      respond(200, stream, csv);
+      return stream;
+    });
+
+    expect(res.text).to.equal('ab');
+  });
+
+  it('hands a stream that closes before any data to the error handler', async () => {
+    const res = await serve(
+      () =>
+        new Readable({
+          read() {
+            this.destroy();
+          },
+        }),
+    );
+
+    expect(res.status).to.equal(500);
+    expect(res.body).to.deep.equal({ message: 'Premature close' });
+  });
+
+  it('aborts the connection when a stream closes partway', async () => {
+    const stream = new PassThrough();
+    stream.write('partial');
+    const error = await serve(() => {
+      void setTimeout(20).then(() => stream.destroy());
+      return stream;
+    }).then(
+      () => undefined,
+      (failure: NodeJS.ErrnoException) => failure,
+    );
+
+    expect(error?.code).to.equal('ECONNRESET');
+  });
+
+  it('hands the error of a stream that failed before it was returned to the error handler', async () => {
+    const stream = new PassThrough();
+    stream.on('error', () => {});
+    stream.destroy(new Error('stream_test_error'));
+    await setTimeout(1);
+
+    const res = await serve(() => stream);
+
+    expect(res.status).to.equal(500);
+    expect(res.body).to.deep.equal({ message: 'stream_test_error' });
+  });
+
+  it('answers with an empty body for a stream that already ended', async () => {
+    const stream = Readable.from([]);
+    stream.resume();
+    await once(stream, 'close');
+
+    const res = await serve(() => stream);
+
+    expect(res.status).to.equal(200);
+    expect(res.headers['content-length']).to.equal('0');
+  });
+
+  it('does not serialise a result for a client that has disconnected', async () => {
+    let serialised = false;
+    let handled: Promise<unknown> | undefined;
+    await serve((_respond, req) => {
+      const closed = once(req.res!, 'close');
+      req.socket.destroy();
+      const result = closed.then(() => ({
+        toJSON() {
+          serialised = true;
+        },
+      }));
+      handled = result;
+      return result;
+    }).catch(() => undefined);
+    await handled;
+    await setTimeout(1);
+
+    expect(serialised).to.equal(false);
   });
 });
