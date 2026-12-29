@@ -5,6 +5,29 @@ import { runInNewContext } from 'node:vm';
 import { lazyModels, Tsoa } from '@iffa/tsoa-runtime';
 import { DefaultRouteGenerator } from '@iffa/tsoa-cli/routeGeneration/defaultRouteGenerator';
 
+const ref = (refName: string): Tsoa.RefObjectType => ({ dataType: 'refObject', refName, properties: [], deprecated: false });
+
+const property = (name: string, type: Tsoa.Type): Tsoa.Property => ({ name, type, required: true, validators: {}, deprecated: false });
+
+const controllerWithBody = (type: Tsoa.Type): Tsoa.Controller => ({
+  location: 'controller.ts',
+  name: 'Controller',
+  path: '',
+  methods: [
+    {
+      extensions: [],
+      isHidden: false,
+      method: 'post',
+      name: 'create',
+      parameters: [{ in: 'body', name: 'body', parameterName: 'body', type, required: true, validators: {}, deprecated: false }],
+      path: '',
+      type: ref('Response'),
+      responses: [{ name: '200', description: 'Ok', schema: ref('Response') }],
+      security: [],
+    },
+  ],
+});
+
 describe('RouteGenerator', () => {
   describe('.buildModels', () => {
     it('should produce models where additionalProperties are not allowed unless explicitly stated', () => {
@@ -211,10 +234,52 @@ describe('RouteGenerator', () => {
       expect(models).to.equal('./controller.mts');
     });
 
+    it('keeps the models that parameters reach and leaves out the ones only responses use', () => {
+      const string: Tsoa.Type = { dataType: 'string' };
+      const alias = (refName: string, type: Tsoa.Type): Tsoa.RefAliasType => ({ dataType: 'refAlias', refName, type, validators: {}, deprecated: false });
+      const referenceTypes: Tsoa.ReferenceType[] = [
+        ref('Response'),
+        { ...ref('Body'), properties: [property('first', ref('InProperty')), property('second', ref('Alias'))], additionalProperties: ref('InAdditionalProperties') },
+        ref('InProperty'),
+        ref('InAdditionalProperties'),
+        alias('Alias', {
+          dataType: 'union',
+          types: [
+            { dataType: 'array', elementType: ref('InArray') },
+            { dataType: 'array', elementType: { dataType: 'array', elementType: ref('InNestedArray') } },
+            { dataType: 'intersection', types: [ref('InIntersection'), string] },
+            { dataType: 'nestedObjectLiteral', properties: [property('nested', ref('InLiteral'))], additionalProperties: ref('InLiteralAdditionalProperties') },
+            { dataType: 'tuple', types: [ref('InTuple')], restType: ref('InTupleRest') },
+            // Back to the start.
+            ref('Body'),
+          ],
+        }),
+        ref('InArray'),
+        ref('InNestedArray'),
+        ref('InIntersection'),
+        ref('InLiteral'),
+        ref('InLiteralAdditionalProperties'),
+        ref('InTuple'),
+        ref('InTupleRest'),
+        { ...ref('OnlyInResponse'), properties: [property('body', ref('Body'))] },
+      ];
+      const generator = new DefaultRouteGenerator(
+        {
+          controllers: [controllerWithBody(ref('Body'))],
+          referenceTypeMap: Object.fromEntries(referenceTypes.map(type => [type.refName, type])),
+        },
+        { bodyCoercion: true, entryFile: 'mockEntryFile', routesDir: '.', noImplicitAdditionalProperties: 'silently-remove-extras' },
+      );
+
+      const names = generator.buildContent('{{#each models}}{{@key}} {{/each}}').trim().split(' ');
+
+      expect(names).to.deep.equal(referenceTypes.map(type => type.refName).filter(name => name !== 'Response' && name !== 'OnlyInResponse'));
+    });
+
     it('writes models as ASCII strings that parse back to the same models', () => {
       const generator = new DefaultRouteGenerator(
         {
-          controllers: [],
+          controllers: [controllerWithBody({ dataType: 'union', types: [ref('Ääkköset'), ref('Plain')] })],
           referenceTypeMap: {
             Ääkköset: { dataType: 'refEnum', refName: 'Ääkköset', enums: ["it's 5 €", 'back\\slash', 'line\nbreak', '"quoted" 🎾'], deprecated: false },
             Plain: { dataType: 'refAlias', refName: 'Plain', type: { dataType: 'string' }, validators: { pattern: { value: "^\\d'+$" } }, deprecated: false },
