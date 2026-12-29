@@ -77,14 +77,15 @@ export class PropertyTransformer extends Transformer {
   private propertyFromDeclaration(resolver: TypeResolver, propertyDeclaration: PropertyDeclaration | ParameterDeclaration, overrideToken?: OverrideToken): Tsoa.Property {
     let typeNode = propertyDeclaration.type;
 
-    const tsType = resolver.current.typeChecker.getTypeAtLocation(propertyDeclaration);
+    const tsType = resolver.instantiate(resolver.current.typeChecker.getTypeAtLocation(propertyDeclaration));
 
     if (!typeNode) {
       // Type is from initializer
       typeNode = resolver.current.typeChecker.typeToTypeNode(tsType, undefined, NodeBuilderFlags.NoTruncation)!;
     }
 
-    const type = new TypeResolver(typeNode, resolver.current, propertyDeclaration, resolver.context, tsType).resolve();
+    // An optional property's type has an `undefined` that its annotation doesn't.
+    const type = new TypeResolver(typeNode, resolver.current, propertyDeclaration, resolver.context, propertyDeclaration.type ? undefined : tsType).resolve();
 
     let required = !propertyDeclaration.questionToken && !propertyDeclaration.initializer;
     if (overrideToken && overrideToken.kind === SyntaxKind.MinusToken) {

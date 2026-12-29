@@ -37,22 +37,21 @@ export class MethodGenerator {
     return this.method !== undefined && this.path !== undefined;
   }
 
+  private returnTypeResolver(): TypeResolver {
+    if (this.node.type) {
+      return new TypeResolver(this.node.type, this.current);
+    }
+    const typeChecker = this.current.typeChecker;
+    const signature = typeChecker.getSignatureFromDeclaration(this.node);
+    return TypeResolver.forInferredType(typeChecker.getReturnTypeOfSignature(signature!), this.current);
+  }
+
   public Generate(): Tsoa.Method {
     if (!this.IsValid()) {
       throw new GenerateMetadataError("This isn't a valid a controller method.");
     }
 
-    let nodeType = this.node.type;
-    if (!nodeType) {
-      const typeChecker = this.current.typeChecker;
-      const signature = typeChecker.getSignatureFromDeclaration(this.node);
-      const implicitType = typeChecker.getReturnTypeOfSignature(signature!);
-      nodeType = typeChecker.typeToTypeNode(implicitType, undefined, ts.NodeBuilderFlags.NoTruncation);
-    }
-    if (!nodeType) {
-      throw new GenerateMetadataError('Could not resolve the method return type.', this.node);
-    }
-    const type = new TypeResolver(nodeType, this.current).resolve();
+    const type = this.returnTypeResolver().resolve();
     const responses = this.commonResponses.concat(this.getMethodResponses());
     const { response: successResponse, status: successStatus } = this.getMethodSuccessResponse(type);
     responses.push(successResponse);
