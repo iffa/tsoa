@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import 'mocha';
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { lazyModels, Tsoa } from '@iffa/tsoa-runtime';
 import { DefaultRouteGenerator } from '@iffa/tsoa-cli/routeGeneration/defaultRouteGenerator';
@@ -228,6 +229,17 @@ describe('RouteGenerator', () => {
       expect(content).to.match(/^[\x20-\x7e]*$/);
       expect({ ...models }).to.deep.equal(JSON.parse(JSON.stringify(generator.buildModels())));
       expect(models.Plain).to.equal(models.Plain);
+    });
+
+    it('leaves the application untouched when there are no routes', () => {
+      const generator = new DefaultRouteGenerator(
+        { controllers: [], referenceTypeMap: {} },
+        { bodyCoercion: true, entryFile: 'mockEntryFile', routesDir: '.', noImplicitAdditionalProperties: 'silently-remove-extras' },
+      );
+      const template = readFileSync(new URL('../../../packages/cli/src/routeGeneration/templates/express.hbs', import.meta.url), 'utf8');
+
+      // Reading `app.router` creates it, and settings such as `strict routing` no longer apply after that.
+      expect(generator.buildContent(template)).to.not.contain('indexRoutes(app)');
     });
   });
 });

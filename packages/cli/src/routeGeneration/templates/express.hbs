@@ -72,7 +72,9 @@ export function RegisterRoutes(app: Router) {
             templateService.createHandler({{controllerName}}, '{{name}}', {{successStatus}}, {{{jsonString parameters}}}),
         );
     {{/each}}
+    {{#if routes.length}}
     indexRoutes(app);
+    {{/if}}
 
 
     {{#if useSecurity}}

@@ -90,6 +90,35 @@ describe('Route index', () => {
     }
   }).timeout(60_000);
 
+  it('keeps requests apart when their handlers continue asynchronously', async () => {
+    const createRouter = () => {
+      const router = express.Router();
+      for (const path of ['/:type/:id', '/users/:id', '/:type/new', '/orders/:id', '/users/new', '/:type/:id']) {
+        router.get(path, (request, _response, next) => {
+          (request as unknown as { trace: unknown[] }).trace.push([path, { ...request.params }]);
+          setImmediate(() => next());
+        });
+      }
+      return router;
+    };
+    const send = (router: Router, url: string) =>
+      new Promise<unknown[]>(resolve => {
+        const trace: unknown[] = [];
+        router({ method: 'GET', url, trace } as unknown as Request, {} as Response, () => resolve(trace));
+      });
+    const urls = ['/users/new', '/orders/1', '/users/2', '/orders/new', '/users/new/', '/other/3', '/none'];
+
+    const plain = createRouter();
+    const expected: unknown[] = [];
+    for (const url of urls) {
+      expected.push(await send(plain, url));
+    }
+    const indexed = createRouter();
+    indexRoutes(indexed);
+
+    expect(await Promise.all(urls.map(url => send(indexed, url)))).to.deep.equal(expected);
+  });
+
   it('runs only the expressions of routes whose segments match', () => {
     const router = express.Router();
     const count = 500;
