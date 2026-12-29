@@ -44,6 +44,7 @@ describe('Tuples', () => {
       ['tuples that spread tuples', 'nested', closed([number, boolean, number])],
       ['a union of tuples', 'choice', { anyOf: [closed([number, boolean]), closed([text, number, boolean])] }],
       ['an element after a rest element', 'afterRest', { type: 'array', prefixItems: [boolean], minItems: 2, items: { anyOf: [text, number] } }],
+      ['a tuple that ends with a required element', 'requiredAfterRest', { type: 'array', prefixItems: [boolean], minItems: 2, items: { anyOf: [string, number] } }],
       ['a rest element that comes first', 'onlyAfterRest', { type: 'array', minItems: 1, items: { anyOf: [string, number] } }],
     ];
     for (const [description, name, expected] of spreads) {
@@ -54,11 +55,13 @@ describe('Tuples', () => {
 
     it('resolves a spread type parameter', () => {
       expect(schemas['Appended_TupleHead_']).to.deep.include(closed([number, text]));
+      // TypeScript doesn't require an element between two rest elements.
+      expect(schemas['Around_string-Array.TupleOpenStart_']).to.deep.include({ minItems: 1, items: { anyOf: [string, boolean, number] } });
     });
 
     it('resolves a tuple that is spread inside itself', () => {
-      const [item] = schemas.TupleCycle.prefixItems as [{ properties: { next: object } }];
-      expect(item.properties.next).to.deep.include({ minItems: 2, maxItems: 2 });
+      const [item] = JSON.parse(JSON.stringify(schemas.TupleCycle.prefixItems)) as [{ properties: { next: object } }];
+      expect(item.properties.next).to.deep.equal(closed([string, {}]));
     });
 
     it('names a generic instantiation after the order of its tuple elements', () => {

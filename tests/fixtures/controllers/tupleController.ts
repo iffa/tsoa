@@ -11,6 +11,8 @@ export type TupleTexts = TupleText[];
 export type TupleChoice = [number] | [TupleText, number];
 export type TupleNested = [...TupleHead, boolean];
 export type Appended<T extends unknown[]> = [...T, TupleText];
+export type TupleOpenStart = [...string[], number];
+export type Around<A extends unknown[], B extends unknown[]> = [...A, boolean, ...B];
 export type TupleCycle = [{ next?: [string, ...TupleCycle] }];
 
 export interface SpreadModel {
@@ -26,6 +28,8 @@ export interface SpreadModel {
   choice: [...TupleChoice, boolean];
   afterRest: [boolean, ...TupleText[], number];
   onlyAfterRest: [...string[], number];
+  requiredAfterRest: [boolean, ...TupleOpenStart];
+  betweenRests: Around<string[], TupleOpenStart>;
   cycle: TupleCycle;
 }
 
