@@ -191,4 +191,18 @@ describe('Generation cache', () => {
     generate(cache);
     expect(cache.reused).to.equal(false);
   }).timeout(30_000);
+
+  it('goes by the clock of the file system when the computer has another time', () => {
+    const { now } = Date;
+    Date.now = () => now() + 3_600_000;
+    try {
+      writeFileSync(join(directory, 'baseLimit.ts'), 'export const BASE_LIMIT = 30;\n');
+      generate(new GenerationCache(join(directory, 'cache')));
+      const cache = new ObservedCache(join(directory, 'cache'));
+      generate(cache);
+      expect(cache.reused).to.equal(false);
+    } finally {
+      Date.now = now;
+    }
+  }).timeout(30_000);
 });

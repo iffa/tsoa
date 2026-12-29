@@ -62,6 +62,20 @@ const hashFile = (fileName: string) => {
   return content && hashText(content);
 };
 
+/** The time according to the file system, whose clock can differ from this computer's. 0 when the directory isn't writable. */
+function fileSystemTime(directory: string) {
+  const probe = path.join(directory, `.clock-${process.pid}`);
+  try {
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(probe, '.');
+    const { ctimeMs } = fs.statSync(probe);
+    fs.rmSync(probe);
+    return ctimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 const CHECKSUM_LENGTH = 32;
 
 /** Covers this module as well, so another build of tsoa never reads the content. */
@@ -183,7 +197,7 @@ function refresh(project: NativeProject, records: ReadonlyMap<string, StoredReco
 
 /** Keeps declarations and metadata on disk, so a run only repeats the work that an edit can change. */
 export class GenerationCache {
-  private readonly started = Date.now();
+  private readonly started: number;
   private readonly records: Stored['records'] = new Map();
   private environment?: string;
   private environmentFiles: string[] = [];
@@ -192,7 +206,9 @@ export class GenerationCache {
   private overlaid: Overlay = new Map();
   private dirty = true;
 
-  constructor(private readonly file: string) {}
+  constructor(private readonly file: string) {
+    this.started = fileSystemTime(path.dirname(file));
+  }
 
   /** The cache of the project in the working directory, or undefined without a node_modules to keep it in. */
   static open(...entry: unknown[]): GenerationCache | undefined {
