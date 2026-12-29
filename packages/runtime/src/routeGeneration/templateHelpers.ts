@@ -28,12 +28,22 @@ function toFiniteNumber(value: string, parse: (value: string) => number): number
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function toFloatValue(value: string): number | undefined {
-  if (notFloats.has(value) || !floatPattern.test(value)) {
-    return undefined;
+function toFloatValue(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    // Adding 0 turns -0 into 0, as its text does.
+    return Number.isFinite(value) ? value + 0 : undefined;
   }
+  const text = String(value);
+  return notFloats.has(text) || !floatPattern.test(text) ? undefined : toFiniteNumber(text, parseFloat);
+}
 
-  return toFiniteNumber(value, parseFloat);
+function toIntValue(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    // From 1e21 on, the text of a number has an exponent, which isn't an integer.
+    return Number.isInteger(value) && Math.abs(value) < 1e21 ? value + 0 : undefined;
+  }
+  const text = String(value);
+  return isInt(text) ? toFiniteNumber(text, digits => parseInt(digits, 10)) : undefined;
 }
 
 /**
@@ -258,10 +268,19 @@ function hasDuplicateItems(items: unknown[]): boolean {
   return false;
 }
 
+/** Whether a schema only accepts literals or undefined, so that no object matches it. */
+function isLiteralSchema(schema: TsoaRoute.PropertySchema): boolean {
+  return schema.dataType === 'enum' || schema.dataType === 'undefined';
+}
+
+const MAX_SUMMARIZED_ERRORS = 3;
+
 interface UnionTraits {
   discriminator: { name: string; members: Map<string | number | boolean | null, TsoaRoute.PropertySchema> } | undefined;
   /** Whether a member can branch again, which is when branches repeat each other's work. */
   nestsBranches: boolean;
+  /** The index of the last member that can match an object. */
+  lastObjectMember: number;
 }
 
 export class ValidationService {
@@ -271,6 +290,7 @@ export class ValidationService {
     private readonly refRecursionGuard = new RefRecursionGuard(),
     private readonly branchMemo = new BranchMemo(),
     private readonly unionTraits = new WeakMap<TsoaRoute.PropertySchema, UnionTraits>(),
+    private readonly intersectionSchemas = new WeakMap<TsoaRoute.PropertySchema[], TsoaRoute.RefObjectModelSchema[]>(),
   ) {}
 
   public ValidateParam(property: TsoaRoute.PropertySchema, rawValue: any, name = '', fieldErrors: FieldErrors, isBodyParam: boolean, parent = '') {
@@ -517,25 +537,24 @@ export class ValidationService {
    * `minimum`/`maximum` are inclusive; `exclusiveMinimum`/`exclusiveMaximum` are not.
    */
   private checkNumberBounds(numberValue: number, validators: IntegerValidator | FloatValidator): string | undefined {
-    const bounds = [
-      { validator: validators.minimum, broken: (bound: number) => bound > numberValue, message: (bound: number) => `min ${bound}` },
-      { validator: validators.maximum, broken: (bound: number) => bound < numberValue, message: (bound: number) => `max ${bound}` },
-      { validator: validators.exclusiveMinimum, broken: (bound: number) => bound >= numberValue, message: (bound: number) => `exclusiveMin ${bound}` },
-      { validator: validators.exclusiveMaximum, broken: (bound: number) => bound <= numberValue, message: (bound: number) => `exclusiveMax ${bound}` },
-    ];
-
-    for (const bound of bounds) {
-      if (bound.validator?.value !== undefined && bound.broken(bound.validator.value)) {
-        return bound.validator.errorMsg || bound.message(bound.validator.value);
-      }
+    const { minimum, maximum, exclusiveMinimum, exclusiveMaximum } = validators;
+    if (minimum?.value !== undefined && minimum.value > numberValue) {
+      return minimum.errorMsg || `min ${minimum.value}`;
     }
-
+    if (maximum?.value !== undefined && maximum.value < numberValue) {
+      return maximum.errorMsg || `max ${maximum.value}`;
+    }
+    if (exclusiveMinimum?.value !== undefined && exclusiveMinimum.value >= numberValue) {
+      return exclusiveMinimum.errorMsg || `exclusiveMin ${exclusiveMinimum.value}`;
+    }
+    if (exclusiveMaximum?.value !== undefined && exclusiveMaximum.value <= numberValue) {
+      return exclusiveMaximum.errorMsg || `exclusiveMax ${exclusiveMaximum.value}`;
+    }
     return undefined;
   }
 
   public validateInt(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: IntegerValidator, parent = '') {
-    const stringValue = String(value);
-    const intValue = isInt(stringValue) ? toFiniteNumber(stringValue, text => parseInt(text, 10)) : undefined;
+    const intValue = toIntValue(value);
     if (!this.hasCorrectJsType(value, 'number', isBodyParam) || intValue === undefined) {
       let message = `invalid integer number`;
       if (validators) {
@@ -571,8 +590,7 @@ export class ValidationService {
   }
 
   public validateFloat(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: FloatValidator, parent = '') {
-    const stringValue = String(value);
-    const floatValue = toFloatValue(stringValue);
+    const floatValue = toFloatValue(value);
     if (!this.hasCorrectJsType(value, 'number', isBodyParam) || floatValue === undefined) {
       let message = 'invalid float number';
       if (validators) {
@@ -623,12 +641,8 @@ export class ValidationService {
       return;
     }
 
-    let enumMatchIndex = members.findIndex(member => member === value);
-    if (enumMatchIndex === -1 && value !== null && value !== undefined && typeof value !== 'object' && (!isBodyParam || this.config.bodyCoercion)) {
-      enumMatchIndex = members.findIndex(member => String(member) === String(value));
-    }
-
-    if (enumMatchIndex === -1) {
+    const match = this.findEnumMember(value, members, isBodyParam);
+    if (match === undefined) {
       const membersInQuotes = members.map(member => (typeof member === 'string' ? `'${member}'` : String(member)));
       addFieldError(fieldErrors, parent + name, {
         message: `should be one of the following; [${membersInQuotes.join(',')}]`,
@@ -637,7 +651,16 @@ export class ValidationService {
       return;
     }
 
-    return members[enumMatchIndex];
+    return match;
+  }
+
+  /** The member that a value equals, or that its text equals where values are coerced. */
+  private findEnumMember(value: unknown, members: Array<string | number | boolean | null> | undefined, isBodyParam: boolean): string | number | boolean | null | undefined {
+    const match = members?.find(member => member === value);
+    if (match !== undefined || value === null || value === undefined || typeof value === 'object' || (isBodyParam && !this.config.bodyCoercion)) {
+      return match;
+    }
+    return members?.find(member => String(member) === String(value));
   }
 
   public validateDate(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, validators?: DateValidator, parent = '') {
@@ -904,8 +927,9 @@ export class ValidationService {
     const unionValidators = property.validators && Object.keys(property.validators).length > 0 ? property.validators : undefined;
     const withUnionValidators = (subSchema: TsoaRoute.PropertySchema) => (unionValidators ? { ...subSchema, validators: { ...unionValidators, ...subSchema.validators } } : subSchema);
 
-    const { discriminator, nestsBranches } = this.getUnionTraits(property);
-    if (discriminator && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const traits = typeof value === 'object' && value !== null ? this.getUnionTraits(property) : undefined;
+    const discriminator = traits?.discriminator;
+    if (discriminator && !Array.isArray(value)) {
       // Every member requires the tag, so the tag alone decides the member, or the error.
       const tag = Object.hasOwn(value, discriminator.name) ? value[discriminator.name] : undefined;
       if (tag === undefined) {
@@ -918,32 +942,41 @@ export class ValidationService {
         const coerced = this.validateEnum(discriminator.name, tag, fieldErrors, [...discriminator.members.keys()], parent + name + '.', isBodyParam);
         selected = coerced === undefined ? undefined : discriminator.members.get(coerced);
       }
-      if (!selected || this.branchMemo.active || !nestsBranches) {
+      if (!selected || this.branchMemo.active || !traits.nestsBranches) {
         return selected && this.ValidateParam(withUnionValidators(selected), this.cloneForBranch(value), name, fieldErrors, isBodyParam, parent);
       }
       return this.validateSnapshot(withUnionValidators(selected), value, name, fieldErrors, isBodyParam, parent);
     }
 
-    if (nestsBranches && !this.branchMemo.active && typeof value === 'object' && value !== null) {
+    if (traits?.nestsBranches && !this.branchMemo.active) {
       return this.validateSnapshot(property, value, name, fieldErrors, isBodyParam, parent);
     }
 
-    const subFieldErrors: FieldErrors[] = [];
+    const subFieldErrors: Array<FieldErrors | undefined> = [];
     let best: { value: any; retained: number } | undefined;
 
     const { visits } = this.branchMemo;
 
-    for (const subSchema of property.subSchemas) {
+    for (let index = 0; index < property.subSchemas.length; index++) {
+      const subSchema = property.subSchemas[index];
       // The members from here on may meet the nested branches that an earlier one validated.
       if (this.branchMemo.visits > visits) {
         this.branchMemo.recording = true;
       }
 
+      // Most unions list literals, and most literals don't match. Their errors are only made if no member matches.
+      if (value !== undefined && isLiteralSchema(subSchema)) {
+        const member = this.findEnumMember(value, subSchema.enums, isBodyParam);
+        if (member !== undefined) {
+          return member;
+        }
+        subFieldErrors.push(undefined);
+        continue;
+      }
+
       const subFieldError: FieldErrors = {};
 
-      // Clean value if it's not undefined or use undefined directly if it's undefined.
-      // Value can be undefined if undefined is allowed datatype of the union
-      const validateableValue = value !== undefined ? this.cloneForBranch(value) : value;
+      const validateableValue = traits ? this.cloneForBranch(value) : value;
       const start = failures;
       const cleanValue = this.ValidateParam(withUnionValidators(subSchema), validateableValue, name, subFieldError, isBodyParam, parent);
       failures = start;
@@ -951,6 +984,11 @@ export class ValidationService {
 
       if (hasFieldErrors(subFieldError)) {
         continue;
+      }
+
+      // No other member can keep more of the value: it has no properties, or only literals follow.
+      if (!traits || (!best && index === traits.lastObjectMember)) {
+        return cleanValue;
       }
 
       // A member that keeps every property of the value is as good as it gets, so stop.
@@ -970,7 +1008,18 @@ export class ValidationService {
       return best.value;
     }
 
-    this.addSummarizedError(fieldErrors, parent + name, 'Could not match the union against any of the items. Issues: ', subFieldErrors, value);
+    const start = failures;
+    const issues = subFieldErrors.map((subFieldError, index) => {
+      // The summary shows no more than this many.
+      if (subFieldError || index >= MAX_SUMMARIZED_ERRORS) {
+        return subFieldError ?? {};
+      }
+      const literalError: FieldErrors = {};
+      this.ValidateParam(property.subSchemas![index], value, name, literalError, isBodyParam, parent);
+      return literalError;
+    });
+    failures = start;
+    this.addSummarizedError(fieldErrors, parent + name, 'Could not match the union against any of the items. Issues: ', issues, value);
     return;
   }
 
@@ -978,7 +1027,7 @@ export class ValidationService {
     let traits = this.unionTraits.get(property);
     if (!traits) {
       const nestsBranches = !!property.subSchemas?.some(member => (member.ref ? isBranchingRef(this.models, member.ref) : canBranch(this.models, member, new Set())));
-      traits = { discriminator: this.findUnionDiscriminator(property), nestsBranches };
+      traits = { discriminator: this.findUnionDiscriminator(property), nestsBranches, lastObjectMember: property.subSchemas?.findLastIndex(member => !isLiteralSchema(member)) ?? -1 };
       this.unionTraits.set(property, traits);
     }
     return traits;
@@ -1141,7 +1190,11 @@ export class ValidationService {
       return;
     }
 
-    const schemas = this.selfIntersectionCombinations(subSchemas.map(subSchema => this.toModelLike(subSchema)));
+    let schemas = this.intersectionSchemas.get(subSchemas);
+    if (!schemas) {
+      schemas = this.selfIntersectionCombinations(subSchemas.map(subSchema => this.toModelLike(subSchema)));
+      this.intersectionSchemas.set(subSchemas, schemas);
+    }
 
     const getRequiredPropError = (schema: TsoaRoute.ModelSchema) => {
       const requiredPropError = {};
@@ -1391,7 +1444,7 @@ export class ValidationService {
    * @returns New ValidationService instance
    */
   private createChildValidationService(overrides: Partial<AdditionalProps> = {}): ValidationService {
-    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard, this.branchMemo, this.unionTraits);
+    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard, this.branchMemo, this.unionTraits, this.intersectionSchemas);
   }
 
   /** Validates a copy of the value that all branches below read and never write to. */
@@ -1424,7 +1477,10 @@ export class ValidationService {
       return value;
     }
     const clone = this.deepClone(value);
-    this.refRecursionGuard.registerBranchClone(clone, value);
+    // Only a value that is being validated against a ref can be found again.
+    if (this.refRecursionGuard.isActive(value)) {
+      this.refRecursionGuard.registerBranchClone(clone, value);
+    }
     return clone;
   }
 
@@ -1542,11 +1598,11 @@ export class ValidationService {
     const truncatedSuffix = `,...and ${errorCount} more errors]`;
     const reservedSpace = truncatedSuffix.length + 10; // +10 for safety margin
 
-    for (const error of errors) {
+    for (const error of errors.slice(0, MAX_SUMMARIZED_ERRORS)) {
       const errorStr = JSON.stringify(error);
       const projectedLength = currentLength + errorStr.length + (summary.length > 0 ? 1 : 0) + 2; // +1 for comma if not first, +2 for brackets
 
-      if (projectedLength + reservedSpace < effectiveMaxLength && includedErrors < 3) {
+      if (projectedLength + reservedSpace < effectiveMaxLength) {
         summary.push(errorStr);
         currentLength = projectedLength;
         includedErrors++;

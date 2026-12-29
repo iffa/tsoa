@@ -938,3 +938,87 @@ describe('Recursive unions and intersections', () => {
     expect(memo.active).to.equal(false);
   });
 });
+
+describe('Work and results of unions, intersections and numbers', () => {
+  const config = { noImplicitAdditionalProperties: 'silently-remove-extras', bodyCoercion: false } as const;
+  const literals: TsoaRoute.PropertySchema = { dataType: 'union', subSchemas: Array.from({ length: 50 }, (_, index) => ({ dataType: 'enum', enums: [`v${index}`] })) };
+
+  class CountingService extends ValidationService {
+    public validated = 0;
+
+    public override ValidateParam(...args: Parameters<ValidationService['ValidateParam']>) {
+      this.validated++;
+      return super.ValidateParam(...args) as unknown;
+    }
+  }
+
+  it('compares literal members without validating them', () => {
+    const service = new CountingService({}, config);
+
+    expect(service.ValidateParam(literals, 'v49', 'body', {}, true)).to.equal('v49');
+    expect(service.validated).to.equal(1);
+  });
+
+  it('only makes the errors of literal members that the summary shows', () => {
+    const service = new CountingService({}, config);
+    const errors: FieldErrors = {};
+
+    service.ValidateParam(literals, 'x', 'body', errors, true);
+
+    expect(service.validated).to.equal(4);
+    expect(errors.body.message).to.equal(
+      'Could not match the union against any of the items. Issues: [' +
+        `{"body":{"message":"should be one of the following; ['v0']","value":"x"}},` +
+        `{"body":{"message":"should be one of the following; ['v1']","value":"x"}},` +
+        `{"body":{"message":"should be one of the following; ['v2']","value":"x"}},` +
+        '...and 47 more errors]',
+    );
+  });
+
+  it('gives a coerced value to the first literal with its text', () => {
+    const service = new ValidationService({}, { ...config, bodyCoercion: true });
+    const union = (...enums: Array<string | number>): TsoaRoute.PropertySchema => ({ dataType: 'union', subSchemas: enums.map(value => ({ dataType: 'enum', enums: [value] })) });
+
+    expect(service.ValidateParam(union(1, '1'), '1', 'body', {}, true)).to.equal(1);
+    expect(service.ValidateParam(union('1', 1), 1, 'body', {}, true)).to.equal('1');
+  });
+
+  it('combines the parts of an intersection once', () => {
+    let lookups = 0;
+    const models = new Proxy<TsoaRoute.Models>(
+      {
+        A: { dataType: 'refObject', properties: { a: { dataType: 'string', required: true } }, additionalProperties: false },
+        B: { dataType: 'refObject', properties: { b: { dataType: 'string', required: true } }, additionalProperties: false },
+      },
+      {
+        get(target, name: string) {
+          lookups++;
+          return target[name];
+        },
+      },
+    );
+    const service = new ValidationService(models, config);
+    const schema: TsoaRoute.PropertySchema = { dataType: 'intersection', subSchemas: [{ ref: 'A' }, { ref: 'B' }] };
+    const validate = () => service.ValidateParam(schema, { a: '1', b: '2', c: '3' }, 'body', {}, true) as unknown;
+
+    expect(validate()).to.deep.equal({ a: '1', b: '2' });
+    lookups = 0;
+    expect(validate()).to.deep.equal({ a: '1', b: '2' });
+    expect(lookups).to.equal(2);
+  });
+
+  it('reads a number like its text', () => {
+    const service = new ValidationService({}, config);
+    const validate = (dataType: 'integer' | 'double', value: unknown) => service.ValidateParam({ dataType }, value, 'body', {}, true) as unknown;
+
+    for (const dataType of ['integer', 'double'] as const) {
+      expect(Object.is(validate(dataType, -0), 0)).to.equal(true);
+      expect(validate(dataType, Infinity)).to.equal(undefined);
+      expect(validate(dataType, NaN)).to.equal(undefined);
+    }
+    expect(validate('integer', 1e20)).to.equal(1e20);
+    expect(validate('integer', 1e21)).to.equal(undefined);
+    expect(validate('integer', 1.5)).to.equal(undefined);
+    expect(validate('double', 1e21)).to.equal(1e21);
+  });
+});
