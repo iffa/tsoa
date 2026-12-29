@@ -1256,11 +1256,6 @@ export class TypeResolver {
     }
 
     if (modelTypes.length > 1) {
-      // remove types that are from typescript e.g. 'Account'
-      modelTypes = modelTypes.filter(modelType => {
-        return modelType.getSourceFile().fileName.replace(/\\/g, '/').toLowerCase().indexOf('node_modules/typescript') <= -1;
-      });
-
       modelTypes = this.getDesignatedModels(modelTypes, typeName);
     }
 
