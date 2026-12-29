@@ -90,6 +90,36 @@ describe('Generation cache', () => {
     }).timeout(30_000);
   }
 
+  it('generates again after an edit to a type that files use without an import', async () => {
+    writeFileSync(join(directory, 'globals.ts'), 'declare namespace App {\n  export interface Account {\n    id: string;\n  }\n}\n');
+    writeFileSync(
+      join(directory, 'accountController.ts'),
+      `import { Controller, Get, Route } from '@iffa/tsoa-runtime';
+declare const load: () => App.Account;
+
+@Route('accounts')
+export class AccountController extends Controller {
+  @Get()
+  public first() {
+    return { accountId: load().id };
+  }
+}
+`,
+    );
+    writeFileSync(join(directory, 'nativeController.ts'), `import './globals';\nimport './accountController';\n${readFileSync(join(directory, 'nativeController.ts'), 'utf8')}`);
+    await run();
+    edit('globals.ts', 'id: string', 'id: number');
+    expect(await run()).to.equal(false);
+  }).timeout(30_000);
+
+  it('keeps line numbers right when an edit is undone', async () => {
+    await run();
+    edit('nativeController.ts', 'return onlyInBody()', '\n\nreturn onlyInBody()');
+    expect(await run()).to.equal(true);
+    edit('nativeController.ts', '\n\nreturn onlyInBody()', 'return onlyInBody()');
+    expect(await run()).to.equal(true);
+  }).timeout(30_000);
+
   it('generates again when a new file takes over an import', async () => {
     writeFileSync(
       join(directory, 'service.d.ts'),

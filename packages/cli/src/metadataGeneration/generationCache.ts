@@ -136,7 +136,22 @@ function environmentFiles(fileNames: readonly string[]) {
   ];
 }
 
-const declaresGlobals = (text: string) => !/^\s*(import|export)\b/m.test(text) || /\bdeclare\s+(global|module)\b|^\s*\/\/\/\s*<reference/m.test(text);
+/** Most files start with an import or an export, and those needn't be parsed. */
+function startsAsModule(text: string) {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const first = scanner.scan();
+  // `import name` can also be an alias of a namespace, and `import(` and `import.meta` are expressions.
+  return (
+    first === ts.SyntaxKind.ExportKeyword ||
+    (first === ts.SyntaxKind.ImportKeyword && [ts.SyntaxKind.OpenBraceToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.StringLiteral].includes(scanner.scan()))
+  );
+}
+
+/** May also say so about a file that doesn't. An edit to it then costs time. */
+const declaresGlobals = (fileName: string, text: string) =>
+  (/\bdeclare\b/.test(text) && /\b(global|module)\b/.test(text)) ||
+  /^\s*\/\/\/\s*<reference/m.test(text) ||
+  !(startsAsModule(text) || ts.isExternalModule(ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest)));
 
 /**
  * Drops the declarations that an edit may have changed and emits them again. A file's declarations depend
@@ -234,7 +249,7 @@ export class GenerationCache {
       let record = previous.get(fileName);
       if (record?.hash !== hash) {
         edited.push(fileName);
-        record = { hash, global: declaresGlobals(source.toString()) };
+        record = { hash, global: declaresGlobals(fileName, source.toString()) };
       }
       this.records.set(fileName, record);
       project.records.set(fileName, record);
@@ -269,6 +284,7 @@ export class GenerationCache {
         }
       }
     }
+    this.result = { ...result, ...current };
     result.warnings.forEach(warning => console.warn(warning));
     return result.metadata;
   }

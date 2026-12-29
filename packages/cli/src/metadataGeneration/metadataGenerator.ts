@@ -25,7 +25,8 @@ export class MetadataGenerator {
   /** The tsconfig and those it extends. */
   private readonly configFiles: string[] = [];
   private openProgram?: Program;
-  private native?: ReturnType<typeof readNativeProject>;
+  /** Null when the native compiler can't read the project. */
+  private native?: ReturnType<typeof readNativeProject> | null;
   private referenceTypeMap: Tsoa.ReferenceTypeMap = {};
   private modelDefinitionPosMap: { [name: string]: Array<{ fileName: string; pos: number }> } = {};
   private expressionOrigNameMap: Record<string, string> = {};
@@ -48,12 +49,19 @@ export class MetadataGenerator {
 
   private get program(): Program {
     if (!this.openProgram) {
-      this.native ??= this.readNativeProject();
-      this.openProgram = createProgram(this.rootFiles, this.compilerOptions, this.native && createOverlayHost(this.native.overlay, this.compilerOptions));
+      const native = this.nativeProject;
+      this.openProgram = createProgram(this.rootFiles, this.compilerOptions, native && createOverlayHost(native.overlay, this.compilerOptions));
       // Reading decorators needs the parent links that the checker sets.
       this.openProgram.getTypeChecker();
     }
     return this.openProgram;
+  }
+
+  private get nativeProject() {
+    if (this.native === undefined) {
+      this.native = this.readNativeProject() ?? null;
+    }
+    return this.native ?? undefined;
   }
 
   private readNativeProject() {
@@ -101,11 +109,11 @@ export class MetadataGenerator {
   }
 
   public Generate(): Tsoa.Metadata {
-    this.native ??= this.readNativeProject();
-    const stored = this.native && this.cache?.metadata(this.native.project, this.native.overlay);
+    const native = this.nativeProject;
+    const stored = native && this.cache?.metadata(native.project, native.overlay);
     const metadata = stored ?? this.readMetadata();
-    if (this.native) {
-      const { project } = this.native;
+    if (native) {
+      const { project } = native;
       const filesRead = () => this.program.getSourceFiles().map(file => compilerPath(file.fileName));
       this.cache?.save(project, stored ? undefined : { metadata, warnings: this.warnings, filesRead: filesRead(), reusable: !dependsOnClock(this.typeChecker) });
     }
