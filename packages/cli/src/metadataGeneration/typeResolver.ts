@@ -44,6 +44,11 @@ interface WrittenType {
 
 type MemberDeclaration = (ts.PropertySignature | ts.PropertyDeclaration | ts.ParameterDeclaration) & { type: ts.TypeNode };
 
+interface TupleElement {
+  type: Tsoa.Type;
+  kind: 'required' | 'optional' | 'rest';
+}
+
 const checkedBuiltInNames = new Set(['Buffer', 'Readable', 'ReadonlyArray', 'Set', 'ReadonlySet', 'Map', 'ReadonlyMap', 'WeakSet', 'WeakMap', 'Uppercase', 'Lowercase', 'Capitalize', 'Uncapitalize']);
 
 export class TypeResolver {
@@ -152,29 +157,7 @@ export class TypeResolver {
     }
 
     if (ts.isTupleTypeNode(this.typeNode)) {
-      const elementTypes: Tsoa.Type[] = [];
-      let restType: Tsoa.Type | undefined;
-      let requiredCount = 0;
-
-      for (const element of this.typeNode.elements) {
-        const node = tupleElementNode(element);
-        const type = this.child(node, element).resolve();
-        if (isRestTupleElement(element)) {
-          // `...T[]` was unwrapped to T. `...Alias` resolves to the array itself.
-          const written = ts.isNamedTupleMember(element) || ts.isRestTypeNode(element) ? element.type : element;
-          restType = node === written && type.dataType === 'array' ? type.elementType : type;
-        } else {
-          elementTypes.push(type);
-          requiredCount += isOptionalTupleElement(element) ? 0 : 1;
-        }
-      }
-
-      return {
-        dataType: 'tuple',
-        types: elementTypes,
-        ...(requiredCount < elementTypes.length && { minItems: requiredCount }),
-        ...(restType ? { restType } : {}),
-      };
+      return this.resolveTuple(this.typeNode);
     }
 
     if (this.typeNode.kind === ts.SyntaxKind.NeverKeyword) {
@@ -383,46 +366,68 @@ export class TypeResolver {
     return this.resolveTypeReferenceNode(this.typeNode as ts.TypeReferenceNode, this.current, this.context, this.parentNode);
   }
 
+  /** A spread adds the elements of its tuple. Spreading a union of tuples gives a tuple for each of them. */
+  private resolveTuple(node: ts.TupleTypeNode): Tsoa.Type {
+    let tuples: TupleElement[][] = [[]];
+    for (const element of node.elements) {
+      const elementNode = tupleElementNode(element);
+      const written = ts.isNamedTupleMember(element) || ts.isRestTypeNode(element) ? element.type : element;
+      const isSpread = isRestTupleElement(element) && elementNode === written;
+      const spreads = isSpread
+        ? spreadElements(this.resolveSpread(elementNode, element))
+        : [[{ type: this.child(elementNode, element).resolve(), kind: isRestTupleElement(element) ? 'rest' : isOptionalTupleElement(element) ? 'optional' : 'required' } as const]];
+      tuples = tuples.flatMap(tuple => spreads.map(spread => [...tuple, ...spread]));
+    }
+
+    const types = tuples.map(tupleOf);
+    return types.length === 1 ? types[0] : types.length ? { dataType: 'union', types } : { dataType: 'never' };
+  }
+
+  private resolveSpread(node: ts.TypeNode, element: ts.TypeNode): Tsoa.Type {
+    const resolver = this.child(node, element);
+    const resolved = resolver.resolve();
+    const type = isUnfinished(resolved) ? (resolver.referencer ?? this.checkedType(node)) : undefined;
+    if (!type) {
+      return resolved;
+    }
+    // An alias that contains this tuple has no elements to read yet. The checker knows them, but an object among them can contain the tuple again.
+    const read = (type: ts.Type): Tsoa.Type => {
+      const printed = this.printedResolver(type, element, undefined, ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.InTypeAlias);
+      return new TypeResolver(withoutInlineTypes(printed.typeNode), this.current, element, this.context).resolve();
+    };
+    return type.isUnion() ? { dataType: 'union', types: type.types.map(read) } : read(type);
+  }
+
   /** The checker maps an array or a tuple element by element. An element it leaves alone keeps its written type, like a mapped property. */
   private resolveMappedArray(type: ts.TypeReference, mappedTypeNode: ts.MappedTypeNode): Tsoa.Type {
     const elementTypes = this.current.typeChecker.getTypeArguments(type);
-    const { nodes: elements, context } = this.mappedElements(type, mappedTypeNode);
-    const resolveWritten = (index: number): Tsoa.Type | undefined =>
-      elements.length === elementTypes.length
-        ? this.mappedMemberResolver({ node: tupleElementNode(elements[index]), context }, elementTypes[index], mappedTypeNode, mappedTypeNode)?.resolve()
-        : undefined;
+    const elements = this.mappedElements(type, mappedTypeNode);
+    const elementTypeOf = (index: number): Tsoa.Type => {
+      const written = elements.length === elementTypes.length ? this.mappedMemberResolver(elements[index], elementTypes[index], mappedTypeNode, mappedTypeNode) : undefined;
+      return (written ?? this.printedResolver(elementTypes[index], mappedTypeNode)).resolve();
+    };
 
     if (this.current.typeChecker.isArrayType(type)) {
-      const elementType = resolveWritten(0);
-      if (elementType) {
-        return { dataType: 'array', elementType };
-      }
+      return { dataType: 'array', elementType: elementTypeOf(0) };
     }
-    const resolved = this.printedResolver(type, mappedTypeNode).resolve();
-    if (resolved.dataType === 'tuple') {
-      let position = 0;
-      elements.forEach((element, index) => {
-        const written = resolveWritten(index);
-        if (isRestTupleElement(element)) {
-          resolved.restType = written ?? resolved.restType;
-        } else {
-          resolved.types[position] = written ?? resolved.types[position];
-          position++;
-        }
-      });
-    }
-    return resolved;
+    const { elementFlags } = (type as ts.TupleTypeReference).target;
+    return tupleOf(
+      elementTypes.map((_, index) => ({
+        type: elementTypeOf(index),
+        kind: elementFlags[index] & ts.ElementFlags.Variable ? 'rest' : elementFlags[index] & ts.ElementFlags.Optional ? 'optional' : 'required',
+      })),
+    );
   }
 
-  /** The element nodes of the array or tuple that `{ [K in keyof T]: ... }` maps to this type, or none when `T` is written another way. */
-  private mappedElements(type: ts.Type, mappedTypeNode: ts.MappedTypeNode): { nodes: readonly ts.TypeNode[]; context: Context } {
+  /** The elements of the array or tuple that `{ [K in keyof T]: ... }` maps to this type, or none when `T` is written another way. */
+  private mappedElements(type: ts.Type, mappedTypeNode: ts.MappedTypeNode): WrittenType[] {
     const { typeChecker } = this.current;
     const constraint = mappedTypeNode.typeParameter.constraint;
     const name = constraint && ts.isTypeOperatorNode(constraint) ? plainName(constraint.type) : undefined;
     const source = name === undefined ? undefined : this.context[name];
     const access = mappedAccess(mappedTypeNode);
     if (name === undefined || !source || (access && plainName(access.objectType) !== name)) {
-      return { nodes: [], context: {} };
+      return [];
     }
     // The checker maps each member of a union. Members that map to the same type become one, whose elements can be either.
     const mapped = typeChecker.getTypeFromTypeNode(mappedTypeNode);
@@ -435,22 +440,37 @@ export class TypeResolver {
       return result.isUnion() ? result.types : [result];
     });
     const matches = [...(this.mappedArrays.get(type) ?? []), ...(this.mappedArrays.get('unknown') ?? [])];
-    return matches.length === 1 ? { nodes: this.elementNodes(matches[0]), context: matches[0].context } : { nodes: [], context: {} };
+    return matches.length === 1 ? (this.writtenElements(matches[0]) ?? []) : [];
   }
 
-  private elementNodes({ node, context }: WrittenType): readonly ts.TypeNode[] {
+  /** The elements of an array or a tuple as they are written, with those of a spread tuple in its place. Undefined when a part is written another way. */
+  private writtenElements({ node, context }: WrittenType): WrittenType[] | undefined {
+    if (isSynthetic(node)) {
+      return undefined;
+    }
     if (ts.isArrayTypeNode(node)) {
-      return [node.elementType];
+      return [{ node: node.elementType, context }];
     }
     if (ts.isTypeReferenceNode(node) && this.isArrayReference(node)) {
-      return node.typeArguments!;
+      return [{ node: node.typeArguments![0], context }];
     }
-    // A tuple spread into another has more elements than nodes.
-    const isSpreadTuple = (element: ts.TypeNode) => {
-      const spread = ts.isRestTypeNode(element) || (ts.isNamedTupleMember(element) && element.dotDotDotToken) ? element.type : undefined;
-      return spread && !this.current.typeChecker.isArrayType(this.instantiate(this.current.typeChecker.getTypeFromTypeNode(spread), context));
-    };
-    return ts.isTupleTypeNode(node) && !isSynthetic(node) && !node.elements.some(isSpreadTuple) ? node.elements : [];
+    if (!ts.isTupleTypeNode(node)) {
+      return undefined;
+    }
+    const elements: WrittenType[] = [];
+    for (const element of node.elements) {
+      if (isRestTupleElement(element)) {
+        const spread = this.writtenMembers({ node: (element as ts.RestTypeNode | ts.NamedTupleMember).type, context });
+        const spreadElements = spread.length === 1 ? this.writtenElements(spread[0]) : undefined;
+        if (!spreadElements) {
+          return undefined;
+        }
+        elements.push(...spreadElements);
+      } else {
+        elements.push({ node: tupleElementNode(element), context });
+      }
+    }
+    return elements;
   }
 
   private isArrayReference(node: ts.TypeReferenceNode): boolean {
@@ -1912,6 +1932,59 @@ function isBrand(type: ts.Type, typeChecker: ts.TypeChecker) {
     typeChecker.getSignaturesOfType(type, ts.SignatureKind.Construct).length === 0 &&
     typeChecker.getIndexInfosOfType(type).length === 0
   );
+}
+
+/** Whether a spread type is an alias that is still being resolved. Until then it looks like an object. */
+function isUnfinished(type: Tsoa.Type): boolean {
+  return type.dataType === 'refObject' || (type.dataType === 'refAlias' && isUnfinished(type.type)) || (type.dataType === 'union' && type.types.some(isUnfinished));
+}
+
+/** A printed tuple or array with `any` for the elements that aren't a name or a primitive. */
+function withoutInlineTypes(node: ts.TypeNode): ts.TypeNode {
+  const isInline = (child: ts.Node) => ts.isTypeLiteralNode(child) || ts.isTupleTypeNode(child) || ts.isMappedTypeNode(child) || ts.isFunctionTypeNode(child);
+  const visitElement = (child: ts.Node): ts.Node => (isInline(child) ? ts.factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword) : ts.visitEachChild(child, visitElement, undefined));
+  return ts.visitEachChild(node, visitElement, undefined);
+}
+
+/** The elements that spreading a type adds to a tuple, once for each member of a union. */
+function spreadElements(type: Tsoa.Type): TupleElement[][] {
+  switch (type.dataType) {
+    case 'refAlias':
+      return spreadElements(type.type);
+    case 'union':
+      return type.types.flatMap(spreadElements);
+    case 'never':
+      return [];
+    case 'array':
+      return [[{ type: type.elementType, kind: 'rest' }]];
+    case 'tuple': {
+      const { types, restType, minItems = types.length } = type;
+      const rest: TupleElement[] = restType
+        ? [{ type: restType, kind: 'rest' }, ...Array.from({ length: Math.max(0, minItems - types.length) }, () => ({ type: restType, kind: 'required' as const }))]
+        : [];
+      return [[...types.map((type, index) => ({ type, kind: index < minItems ? ('required' as const) : ('optional' as const) })), ...rest]];
+    }
+    default:
+      return [[{ type, kind: 'rest' }]];
+  }
+}
+
+/** A schema has no position for the elements after a rest element, so those can be any of the types from there on. */
+function tupleOf(elements: TupleElement[]): Tsoa.TupleType {
+  const firstRest = elements.findIndex(({ kind }) => kind === 'rest');
+  const leading = firstRest === -1 ? elements : elements.slice(0, firstRest);
+  const others = firstRest === -1 ? [] : elements.slice(firstRest).map(({ type }) => type);
+  const restTypes = others.flatMap(type => (type.dataType === 'union' ? type.types : [type])).filter((type, index, all) => all.findIndex(other => isDeepStrictEqual(other, type)) === index);
+  // As in TypeScript, an optional element before a required one has to be there too, and only the elements after the last rest or optional one are required at the end.
+  const lastRequired = elements.findLastIndex(({ kind }) => kind === 'required');
+  const lastOther = elements.findLastIndex(({ kind }) => kind !== 'required');
+  const minItems = Math.min(leading.length, lastRequired + 1) + (others.length ? elements.length - lastOther - 1 : 0);
+  return {
+    dataType: 'tuple',
+    types: leading.map(({ type }) => type),
+    ...(minItems !== leading.length && { minItems }),
+    ...(restTypes.length && { restType: restTypes.length === 1 ? restTypes[0] : { dataType: 'union', types: restTypes } }),
+  };
 }
 
 function isDottedName(node: ts.Expression): node is ts.EntityNameExpression {

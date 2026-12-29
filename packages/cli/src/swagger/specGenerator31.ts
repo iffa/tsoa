@@ -78,7 +78,8 @@ export class SpecGenerator31 extends SpecGenerator3 {
 
       const schema: Swagger.Schema31 = {
         type: 'array',
-        prefixItems,
+        // JSON Schema doesn't allow an empty list here.
+        ...(prefixItems.length > 0 && { prefixItems }),
         minItems: type.minItems ?? prefixItems.length,
         ...(type.restType
           ? {

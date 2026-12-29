@@ -58,7 +58,7 @@ export namespace TsoaRoute {
 
   export interface TupleSchema {
     items: PropertySchema[];
-    /** How many leading items are required. Every item is when it's absent. */
+    /** How many items are required. Every one in `items` is when it's absent. */
     minItems?: number;
     rest?: PropertySchema;
   }
