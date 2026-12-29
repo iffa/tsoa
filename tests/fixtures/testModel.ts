@@ -831,6 +831,33 @@ export class ParameterTestModel {
   public nicknames?: string[];
 }
 
+export class JsDocQueriesModel {
+  /** @format date-time */
+  public endsAfter?: string;
+  /** @format date-time */
+  public nullableEndsAfter?: string | null;
+  /** @format float */
+  public ratio?: number;
+  public plainNumber?: number;
+  /** @format date-time */
+  public gender?: Gender;
+  /**
+   * Old text
+   * @maxLength 10
+   */
+  /**
+   * New text
+   * @maxLength 20
+   */
+  public stacked?: string;
+  /**
+   * Public text
+   * @privateRemarks internal note
+   * @format password
+   */
+  public remarked?: string;
+}
+
 export class FormTestModel {
   public data!: string;
   public indexes!: EnumNumberValue;

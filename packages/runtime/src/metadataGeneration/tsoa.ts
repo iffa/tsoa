@@ -42,6 +42,8 @@ export namespace Tsoa {
     parameterName: string;
     example?: Array<{ [exampleName: string]: Swagger.Example3 }>;
     description?: string;
+    /** The `@format` of the `@Queries()` property this parameter was built from. */
+    format?: string;
     in: 'query' | 'queries' | 'header' | 'path' | 'formData' | 'body' | 'body-prop' | 'request' | 'request-prop' | 'res';
     name: string;
     required?: boolean;

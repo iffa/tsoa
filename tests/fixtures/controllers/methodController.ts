@@ -148,6 +148,20 @@ export class MethodController extends Controller {
     return new ModelService().getModel();
   }
 
+  /**
+   * Old text
+   * @summary Old summary
+   */
+  /**
+   * New text
+   * @summary New summary
+   * @privateRemarks internal note
+   */
+  @Get('StackedJsDocMethod')
+  public async stackedJsDocMethod(): Promise<TestModel> {
+    return new ModelService().getModel();
+  }
+
   @Get('returnAnyType')
   public async returnAnyType(): Promise<any> {
     return 'Hello Word';

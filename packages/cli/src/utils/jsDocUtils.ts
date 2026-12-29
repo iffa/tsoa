@@ -1,13 +1,13 @@
 import * as ts from 'typescript';
 import { GenerateMetadataError } from '../metadataGeneration/exceptions';
 
-export function getJSDocDescription(node: ts.Node) {
-  const jsDocs = (node as any).jsDoc as ts.JSDoc[];
-  if (!jsDocs || !jsDocs.length) {
-    return undefined;
-  }
+/** The JSDoc block closest to the declaration, which is the one TypeScript's own `getDocumentationComment` reads. */
+function getJSDocBlock(node: ts.Node & { jsDoc?: ts.JSDoc[] }) {
+  return node.jsDoc?.at(-1);
+}
 
-  return commentToString(jsDocs[0].comment) || undefined;
+export function getJSDocDescription(node: ts.Node) {
+  return commentToString(getJSDocBlock(node)?.comment) || undefined;
 }
 
 export function getJSDocComment(node: ts.Node, tagName: string) {
@@ -88,17 +88,7 @@ export function getJSDocTagNames(node: ts.Node, requireTagName = false) {
 }
 
 export function getJSDocTags(node: ts.Node, isMatching: (tag: ts.JSDocTag) => boolean) {
-  const jsDocs = (node as any).jsDoc as ts.JSDoc[];
-  if (!jsDocs || jsDocs.length === 0) {
-    return [];
-  }
-
-  const jsDoc = jsDocs[0];
-  if (!jsDoc.tags) {
-    return [];
-  }
-
-  return jsDoc.tags.filter(isMatching);
+  return getJSDocBlock(node)?.tags?.filter(isMatching) ?? [];
 }
 
 export function isExistJSDocTag(node: ts.Node, isMatching: (tag: ts.JSDocTag) => boolean) {

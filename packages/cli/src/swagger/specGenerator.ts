@@ -271,6 +271,7 @@ export abstract class SpecGenerator {
       parameterName: property.name,
       example: [property.example as any],
       description: property.description,
+      format: property.format,
       in: 'query',
       name: property.name,
       required: this.isRequiredWithoutDefault(property),
