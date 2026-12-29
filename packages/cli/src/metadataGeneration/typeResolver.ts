@@ -1421,7 +1421,9 @@ export class TypeResolver {
     const { typeChecker } = this.current;
     const baseType = typeChecker.getTypeAtLocation(base);
     // An import that doesn't resolve is `any` too. Its properties would go missing without a word.
-    throwUnless(!this.hasFlag(baseType, ts.TypeFlags.Any), new GenerateMetadataError(`Could not determine the properties of the base class '${base.expression.getText()}'.`, base));
+    if (this.hasFlag(baseType, ts.TypeFlags.Any)) {
+      throw new GenerateMetadataError(`Could not determine the properties of the base class '${base.expression.getText()}'.`, base);
+    }
 
     return typeChecker.getPropertiesOfType(baseType).flatMap(symbol => {
       const declaration = this.getOneOrigDeclaration(symbol);
