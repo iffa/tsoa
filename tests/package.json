@@ -2,7 +2,7 @@
   "name": "tsoa-tests",
   "private": true,
   "description": "Build swagger-compliant REST APIs using TypeScript and Node",
-  "version": "8.0.0",
+  "version": "9.0.0",
   "type": "module",
   "keywords": [
     "typescript",
