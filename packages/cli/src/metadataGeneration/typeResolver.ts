@@ -799,13 +799,19 @@ export class TypeResolver {
     throw new GenerateMetadataError(`Can't resolve Reference type.`);
   }
 
+  /** The two sides of a dotted name. In a heritage clause, `N.B` is a property access. */
+  private static splitName(name: ts.QualifiedName | ts.PropertyAccessEntityNameExpression): { left: ts.EntityNameOrEntityNameExpression; right: ts.Identifier } {
+    return ts.isPropertyAccessExpression(name) ? { left: name.expression, right: name.name } : name;
+  }
+
   //Generates type name for type references
-  private calcRefTypeName(type: ts.EntityName): string {
-    const getEntityName = (type: ts.EntityName): string => {
+  private calcRefTypeName(type: ts.EntityNameOrEntityNameExpression): string {
+    const getEntityName = (type: ts.EntityNameOrEntityNameExpression): string => {
       if (ts.isIdentifier(type)) {
         return type.text;
       }
-      return `${getEntityName(type.left)}.${type.right.text}`;
+      const { left, right } = TypeResolver.splitName(type);
+      return `${getEntityName(left)}.${right.text}`;
     };
 
     let name = getEntityName(type);
@@ -1231,12 +1237,13 @@ export class TypeResolver {
     }
   }
 
-  private getModelTypeDeclarations(type: ts.EntityName) {
-    let typeName: string = type.kind === ts.SyntaxKind.Identifier ? type.text : type.right.text;
+  private getModelTypeDeclarations(type: ts.EntityNameOrEntityNameExpression) {
+    const { left, right } = ts.isIdentifier(type) ? { left: undefined, right: type } : TypeResolver.splitName(type);
+    let typeName = right.text;
 
     let symbol: ts.Symbol | undefined = this.getSymbolAtLocation(type);
-    if (!symbol && type.kind === ts.SyntaxKind.QualifiedName) {
-      const fullEnumSymbol = this.getSymbolAtLocation(type.left);
+    if (!symbol && left) {
+      const fullEnumSymbol = this.getSymbolAtLocation(left);
       symbol = fullEnumSymbol.exports?.get(typeName as any);
     }
 
