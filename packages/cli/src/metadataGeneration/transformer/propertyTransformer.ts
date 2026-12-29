@@ -47,7 +47,7 @@ export class PropertyTransformer extends Transformer {
   }
 
   private propertyFromSignature(resolver: TypeResolver, propertySignature: PropertySignature, overrideToken?: OverrideToken): Tsoa.Property {
-    throwUnless(propertySignature.type, new GenerateMetadataError(`No valid type found for property declaration.`));
+    throwUnless(propertySignature.type, () => new GenerateMetadataError(`No valid type found for property declaration.`));
 
     let required = !propertySignature.questionToken;
     if (overrideToken && overrideToken.kind === SyntaxKind.MinusToken) {

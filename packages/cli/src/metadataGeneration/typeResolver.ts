@@ -187,8 +187,10 @@ export class TypeResolver {
           extensions: this.getNodeExtension(documented),
         };
 
-        return [property, ...res];
+        res.push(property);
+        return res;
       }, []);
+      properties.reverse();
 
       const indexMember = this.typeNode.members.find(member => ts.isIndexSignatureDeclaration(member));
       let additionalType: Tsoa.Type | undefined;
@@ -198,7 +200,7 @@ export class TypeResolver {
         const indexSignatureDeclaration = indexMember as ts.IndexSignatureDeclaration;
         const indexType = this.child(indexSignatureDeclaration.parameters[0].type as ts.TypeNode).resolve();
 
-        throwUnless(indexType.dataType === 'string', new GenerateMetadataError(`Only string indexers are supported.`, this.typeNode));
+        throwUnless(indexType.dataType === 'string', () => new GenerateMetadataError(`Only string indexers are supported.`, this.typeNode));
 
         additionalType = this.child(indexSignatureDeclaration.type).resolve();
       }
@@ -386,7 +388,7 @@ export class TypeResolver {
       return new TypeResolver(this.typeNode.type, this.current, this.typeNode, this.context, this.referencer, this.enclosingDeclaration).resolve();
     }
 
-    throwUnless(this.typeNode.kind === ts.SyntaxKind.TypeReference, new GenerateMetadataError(`Unknown type: ${ts.SyntaxKind[this.typeNode.kind]}`, this.typeNode));
+    throwUnless(this.typeNode.kind === ts.SyntaxKind.TypeReference, () => new GenerateMetadataError(`Unknown type: ${ts.SyntaxKind[this.typeNode.kind]}`, this.typeNode));
 
     return this.resolveTypeReferenceNode(this.typeNode as ts.TypeReferenceNode, this.current, this.context, this.parentNode);
   }
@@ -472,7 +474,7 @@ export class TypeResolver {
           const symbol = type.type.getSymbol();
           if (symbol && type.type.flags & ts.TypeFlags.TypeParameter) {
             const typeName = symbol.getEscapedName();
-            throwUnless(typeof typeName === 'string', new GenerateMetadataError(`typeName is not string, but ${typeof typeName}`, typeNode));
+            throwUnless(typeof typeName === 'string', () => new GenerateMetadataError(`typeName is not string, but ${typeof typeName}`, typeNode));
 
             if (context[typeName]) {
               const subResult = new TypeResolver(context[typeName].type, current, parentNode, context).resolve();
@@ -483,7 +485,7 @@ export class TypeResolver {
                 };
               }
               const properties = (subResult as Tsoa.RefObjectType).properties?.map(v => v.name);
-              throwUnless(properties, new GenerateMetadataError(`TypeOperator 'keyof' on node which have no properties`, context[typeName].type));
+              throwUnless(properties, () => new GenerateMetadataError(`TypeOperator 'keyof' on node which have no properties`, context[typeName].type));
 
               return {
                 dataType: 'enum',
@@ -497,7 +499,7 @@ export class TypeResolver {
           for (const literal of literals) {
             throwUnless(
               typeof literal.value == 'number' || typeof literal.value == 'string',
-              new GenerateMetadataError(`Not handled key Type, maybe ts.PseudoBigInt ${typeChecker.typeToString(literal)}`, typeNode),
+              () => new GenerateMetadataError(`Not handled key Type, maybe ts.PseudoBigInt ${typeChecker.typeToString(literal)}`, typeNode),
             );
             literalValues.push(literal.value);
           }
@@ -542,7 +544,7 @@ export class TypeResolver {
         } else if (type.isLiteral()) {
           throwUnless(
             typeof type.value == 'number' || typeof type.value == 'string',
-            new GenerateMetadataError(`Not handled indexType, maybe ts.PseudoBigInt ${typeChecker.typeToString(type)}`, typeNode),
+            () => new GenerateMetadataError(`Not handled indexType, maybe ts.PseudoBigInt ${typeChecker.typeToString(type)}`, typeNode),
           );
 
           return {
@@ -581,13 +583,13 @@ export class TypeResolver {
       const isNumberIndexType = indexType.kind === ts.SyntaxKind.NumberKeyword;
       const typeOfObjectType = typeChecker.getTypeFromTypeNode(objectType);
       const type = isNumberIndexType ? typeOfObjectType.getNumberIndexType() : typeOfObjectType.getStringIndexType();
-      throwUnless(type, new GenerateMetadataError(`Could not determine ${isNumberIndexType ? 'number' : 'string'} index on ${typeChecker.typeToString(typeOfObjectType)}`, typeNode));
+      throwUnless(type, () => new GenerateMetadataError(`Could not determine ${isNumberIndexType ? 'number' : 'string'} index on ${typeChecker.typeToString(typeOfObjectType)}`, typeNode));
       return this.printedResolver(type, typeNode, objectType).resolve();
     } else if (ts.isLiteralTypeNode(indexType) && (ts.isStringLiteral(indexType.literal) || ts.isNumericLiteral(indexType.literal))) {
       // Indexed by literal
       const hasType = (node: ts.Node | undefined): node is ts.HasType => node !== undefined && Object.prototype.hasOwnProperty.call(node, 'type');
       const symbol = typeChecker.getPropertyOfType(typeChecker.getTypeFromTypeNode(objectType), indexType.literal.text);
-      throwUnless(symbol, new GenerateMetadataError(`Could not determine the keys on ${typeChecker.typeToString(typeChecker.getTypeFromTypeNode(objectType))}`, typeNode));
+      throwUnless(symbol, () => new GenerateMetadataError(`Could not determine the keys on ${typeChecker.typeToString(typeChecker.getTypeFromTypeNode(objectType))}`, typeNode));
       if (hasType(symbol.valueDeclaration) && symbol.valueDeclaration.type) {
         return new TypeResolver(symbol.valueDeclaration.type, current, typeNode, context).resolve();
       }
@@ -621,7 +623,7 @@ export class TypeResolver {
     }
     const site = this.enclosingDeclaration ?? (isSynthetic(this.typeNode) ? undefined : this.typeNode);
     const resolver = this.printedResolver(type, this.parentNode, site, ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.InTypeAlias);
-    throwUnless(resolver.typeNode.kind !== this.typeNode.kind, new GenerateMetadataError(`Could not resolve ${this.current.typeChecker.typeToString(type)}`, this.typeNode));
+    throwUnless(resolver.typeNode.kind !== this.typeNode.kind, () => new GenerateMetadataError(`Could not resolve ${this.current.typeChecker.typeToString(type)}`, this.typeNode));
     return resolver.resolve();
   }
 
@@ -633,7 +635,7 @@ export class TypeResolver {
     }
     throwUnless(
       members.every(member => member.flags & ts.TypeFlags.StringLike),
-      new GenerateMetadataError(`Could not determine the type of ${this.current.typeChecker.typeToString(type)}`, this.typeNode),
+      () => new GenerateMetadataError(`Could not determine the type of ${this.current.typeChecker.typeToString(type)}`, this.typeNode),
     );
     return { dataType: 'string' };
   }
@@ -719,12 +721,15 @@ export class TypeResolver {
         return parseFloat(typeNode.literal.text);
       case ts.SyntaxKind.PrefixUnaryExpression:
         // make sure to only handle the MinusToken here
-        throwUnless((typeNode.literal as ts.PrefixUnaryExpression).operator === ts.SyntaxKind.MinusToken, new GenerateMetadataError(`Couldn't resolve literal node: ${typeNode.literal.getText()}`));
+        throwUnless(
+          (typeNode.literal as ts.PrefixUnaryExpression).operator === ts.SyntaxKind.MinusToken,
+          () => new GenerateMetadataError(`Couldn't resolve literal node: ${typeNode.literal.getText()}`),
+        );
         return parseFloat(typeNode.literal.getText());
       case ts.SyntaxKind.NullKeyword:
         return null;
       default:
-        throwUnless(Object.prototype.hasOwnProperty.call(typeNode.literal, 'text'), new GenerateMetadataError(`Couldn't resolve literal node: ${typeNode.literal.getText()}`));
+        throwUnless(Object.prototype.hasOwnProperty.call(typeNode.literal, 'text'), () => new GenerateMetadataError(`Couldn't resolve literal node: ${typeNode.literal.getText()}`));
         return (typeNode.literal as ts.LiteralExpression).text;
     }
   }
@@ -756,7 +761,7 @@ export class TypeResolver {
       return nodes;
     }
 
-    throwUnless(designatedNodes.length === 1, new GenerateMetadataError(`Multiple models for ${typeName} marked with '@tsoaModel'; '@tsoaModel' should only be applied to one model.`));
+    throwUnless(designatedNodes.length === 1, () => new GenerateMetadataError(`Multiple models for ${typeName} marked with '@tsoaModel'; '@tsoaModel' should only be applied to one model.`));
 
     return designatedNodes;
   }
@@ -882,7 +887,7 @@ export class TypeResolver {
           break;
         }
         if (!(isFirst && ts.isEnumDeclaration(actNode)) && !ts.isModuleBlock(actNode)) {
-          throwUnless(ts.isModuleDeclaration(actNode), new GenerateMetadataError(`This node kind is unknown: ${actNode.kind}`, type));
+          throwUnless(ts.isModuleDeclaration(actNode), () => new GenerateMetadataError(`This node kind is unknown: ${actNode.kind}`, type));
 
           if (!isGlobalDeclaration(actNode)) {
             const moduleName = actNode.name.text;
@@ -966,15 +971,15 @@ export class TypeResolver {
           const typeText = this.calcTypeName(member.type as ts.TypeNode);
           return `"${name}"${member.questionToken ? '?' : ''}${this.calcMemberJsDocProperties(member)}: ${typeText}`;
         } else if (ts.isIndexSignatureDeclaration(member)) {
-          throwUnless(member.parameters.length === 1, new GenerateMetadataError(`Index signature parameters length != 1`, member));
+          throwUnless(member.parameters.length === 1, () => new GenerateMetadataError(`Index signature parameters length != 1`, member));
 
           const indexType = member.parameters[0];
           throwUnless(
             // now we can't reach this part of code
             ts.isParameter(indexType),
-            new GenerateMetadataError(`indexSignature declaration parameter kind is not SyntaxKind.Parameter`, indexType),
+            () => new GenerateMetadataError(`indexSignature declaration parameter kind is not SyntaxKind.Parameter`, indexType),
           );
-          throwUnless(!indexType.questionToken, new GenerateMetadataError(`Question token has found for an indexSignature declaration`, indexType));
+          throwUnless(!indexType.questionToken, () => new GenerateMetadataError(`Question token has found for an indexSignature declaration`, indexType));
 
           const typeText = this.calcTypeName(member.type);
           const indexName = (indexType.name as ts.Identifier).text;
@@ -1131,7 +1136,7 @@ export class TypeResolver {
     const extensions = this.getNodeExtension(modelType);
 
     // Handle toJSON methods
-    throwUnless(modelType.name, new GenerateMetadataError("Can't get Symbol from anonymous class", modelType));
+    throwUnless(modelType.name, () => new GenerateMetadataError("Can't get Symbol from anonymous class", modelType));
 
     const type = this.current.typeChecker.getTypeAtLocation(modelType.name);
     const toJSON = this.current.typeChecker.getPropertyOfType(type, 'toJSON');
@@ -1305,7 +1310,7 @@ export class TypeResolver {
 
       const indexSignatureDeclaration = indexMember as ts.IndexSignatureDeclaration;
       const indexType = new TypeResolver(indexSignatureDeclaration.parameters[0].type as ts.TypeNode, this.current, this.parentNode, this.context).resolve();
-      throwUnless(indexType.dataType === 'string', new GenerateMetadataError(`Only string indexers are supported.`, this.typeNode));
+      throwUnless(indexType.dataType === 'string', () => new GenerateMetadataError(`Only string indexers are supported.`, this.typeNode));
 
       return new TypeResolver(indexSignatureDeclaration.type, this.current, this.parentNode, this.context).resolve();
     }

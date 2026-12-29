@@ -242,9 +242,7 @@ export abstract class AbstractRouteGenerator<Config extends ExtendedRoutesConfig
     if (type.dataType === 'nestedObjectLiteral') {
       const objLiteral = type;
 
-      schema.nestedProperties = objLiteral.properties.reduce((acc, prop) => {
-        return { ...acc, [prop.name]: this.buildPropertySchema(prop) };
-      }, {});
+      schema.nestedProperties = Object.fromEntries(objLiteral.properties.map(prop => [prop.name, this.buildPropertySchema(prop)]));
 
       schema.additionalProperties = objLiteral.additionalProperties && this.buildProperty(objLiteral.additionalProperties);
     }
