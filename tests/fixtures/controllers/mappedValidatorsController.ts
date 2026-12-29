@@ -55,6 +55,7 @@ export interface MappedValidators {
   classParameter: Partial<ContactClass>;
   inferred: Inferred<Contact>;
   orDefault: Or<Contact>;
+  openTuple: Readonly<[ShortText, ...string[], number]>;
   generic: GenericMaps<ShortText>;
 
   /** The rules of an alias don't belong to these. */

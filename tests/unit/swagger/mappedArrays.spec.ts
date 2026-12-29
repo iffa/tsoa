@@ -39,7 +39,7 @@ describe('Mapped types over arrays and tuples', () => {
     ['Readonly of a tuple', 'readonlyTuple', pair],
     ['a custom mapped type of a tuple', 'nullableTuple', { ...pair, prefixItems: [{ type: ['string', 'null'] }, { type: ['number', 'null'], format: 'double' }] }],
     ['Readonly of a tuple with a rest element', 'restTuple', { type: 'array', prefixItems: [string], minItems: 1, items: number }],
-    ['Readonly of an empty tuple', 'emptyTuple', { type: 'array', prefixItems: [], minItems: 0, maxItems: 0, items: false }],
+    ['Readonly of an empty tuple', 'emptyTuple', { type: 'array', minItems: 0, maxItems: 0, items: false }],
     ['an array of an alias with validators', 'emails', { type: 'array', items: email }],
     ['an alias of such an array', 'aliasedEmails', { type: 'array', items: email }],
     ['a tuple of aliases with validators', 'emailTuple', { ...pair, minItems: 0, prefixItems: [email, { $ref: '#/components/schemas/MappedInt' }] }],
