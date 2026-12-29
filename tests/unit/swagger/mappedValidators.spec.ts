@@ -28,6 +28,7 @@ describe('Validators of aliases inside mapped types', () => {
   const arrayOf = (items: object) => ({ type: 'array', items });
   const arrayOrNull = (items: object) => ({ type: ['array', 'null'], items });
   const pair = { type: 'array', minItems: 2, maxItems: 2, items: false };
+  const stringOrNull = { type: ['string', 'null'] };
   const numberOrNull = { type: ['number', 'null'], format: 'double' };
 
   const cases: Array<[description: string, path: string, expected: object]> = [
@@ -58,7 +59,15 @@ describe('Validators of aliases inside mapped types', () => {
   const others: Array<[description: string, path: string, expected: object]> = [
     ['a property that another mapping gave a new type', 'otherType.text', numberOrNull],
     ['a union where one member has no rules', 'sameElement', arrayOf({ type: 'string' })],
-    ['elements that come from another array', 'otherSource', arrayOf({ type: ['string', 'null'] })],
+    ['a union of generic models where one has no rules', 'sameEntry.value', stringOrNull],
+    ['a property replaced by the mapping', 'replaced.text', { type: 'string' }],
+    ['an element replaced by the mapping', 'replacedElement', arrayOf({ type: 'string' })],
+    ['a property replaced by an inner mapping', 'replacedFirst.text', stringOrNull],
+    ['an element that can be any string', 'widened', arrayOf({ type: 'string' })],
+    ['a tuple that spreads another one', 'spreadTuple', { ...pair, minItems: 0, prefixItems: [{ type: 'number', format: 'double' }, { type: 'string' }] }],
+    ['a model with the same name as one with rules', 'sameNameWithoutRules.text', stringOrNull],
+    ['a property that comes from another object', 'otherObject.text', stringOrNull],
+    ['elements that come from another array', 'otherSource', arrayOf(stringOrNull)],
     ['a union member the checker computes', 'conditionalMember', { anyOf: [arrayOf(orNull(text)), arrayOf(numberOrNull)] }],
   ];
   for (const [description, path, expected] of others) {
@@ -82,7 +91,7 @@ describe('Validators of aliases inside mapped types', () => {
     }
     const errors: FieldErrors = {};
     const service = new ValidationService(models, config);
-    const values = { nullableArray: ['a', null, 'abc'], union: ['a'] };
+    const values = { nullableArray: ['a', null, 'abc'], union: ['a'], otherEntry: { value: 1.5 } };
     for (const [name, value] of Object.entries(values)) {
       service.ValidateParam(model.properties[name], value, name, errors, true);
     }

@@ -42,6 +42,8 @@ interface WrittenType {
   context: Context;
 }
 
+type MemberDeclaration = (ts.PropertySignature | ts.PropertyDeclaration | ts.ParameterDeclaration) & { type: ts.TypeNode };
+
 const checkedBuiltInNames = new Set(['Buffer', 'Readable', 'ReadonlyArray', 'Set', 'ReadonlySet', 'Map', 'ReadonlyMap', 'WeakSet', 'WeakMap', 'Uppercase', 'Lowercase', 'Capitalize', 'Uncapitalize']);
 
 export class TypeResolver {
@@ -416,23 +418,32 @@ export class TypeResolver {
     if (name === undefined || !source || (access && plainName(access.objectType) !== name)) {
       return { nodes: [], context: {} };
     }
-    const arrays = this.writtenMembers({ node: source.type, context: source.context }).flatMap(({ node, context }) => {
-      const nodes = ts.isArrayTypeNode(node)
-        ? [node.elementType]
-        : ts.isTupleTypeNode(node)
-          ? node.elements
-          : ts.isTypeReferenceNode(node) && this.isArrayReference(node)
-            ? node.typeArguments!
-            : undefined;
-      return nodes ? [{ node, nodes, context }] : [];
-    });
     // The checker maps each member of a union. Members that map to the same type become one, whose elements can be either.
     const mapped = typeChecker.getTypeFromTypeNode(mappedTypeNode);
-    const matches = arrays.filter(({ node, context }) => {
+    const matches = this.writtenMembers({ node: source.type, context: source.context }).filter(({ node, context }) => {
+      if (isSynthetic(node)) {
+        return true;
+      }
       const argument = this.instantiate(typeChecker.getTypeFromTypeNode(node), context);
-      return this.instantiate(mapped, { ...this.context, [name]: { ...source, argument } }) === type;
+      const result = this.instantiate(mapped, { ...this.context, [name]: { ...source, argument } });
+      return result === type || (result.isUnion() && result.types.includes(type));
     });
-    return matches.length === 1 ? matches[0] : { nodes: [], context: {} };
+    return matches.length === 1 ? { nodes: this.elementNodes(matches[0]), context: matches[0].context } : { nodes: [], context: {} };
+  }
+
+  private elementNodes({ node, context }: WrittenType): readonly ts.TypeNode[] {
+    if (ts.isArrayTypeNode(node)) {
+      return [node.elementType];
+    }
+    if (ts.isTypeReferenceNode(node) && this.isArrayReference(node)) {
+      return node.typeArguments!;
+    }
+    // A tuple spread into another has more elements than nodes.
+    const isSpreadTuple = (element: ts.TypeNode) => {
+      const spread = ts.isRestTypeNode(element) || (ts.isNamedTupleMember(element) && element.dotDotDotToken) ? element.type : undefined;
+      return spread && !this.current.typeChecker.isArrayType(this.instantiate(this.current.typeChecker.getTypeFromTypeNode(spread), context));
+    };
+    return ts.isTupleTypeNode(node) && !isSynthetic(node) && !node.elements.some(isSpreadTuple) ? node.elements : [];
   }
 
   private isArrayReference(node: ts.TypeReferenceNode): boolean {
@@ -443,10 +454,15 @@ export class TypeResolver {
     return this.getModelTypeDeclarations(node.typeName).find(ts.isTypeAliasDeclaration);
   }
 
-  /** The members of a union, or the type itself, as they are written behind type parameters and aliases. */
+  /** The members of a union, or the type itself, as they are written behind type parameters, aliases and mappings such as `Partial`. */
   private writtenMembers({ node, context }: WrittenType): WrittenType[] {
     if (isSynthetic(node)) {
-      return [];
+      return [{ node, context }];
+    }
+    if (ts.isMappedTypeNode(node)) {
+      const access = mappedAccess(node);
+      const source = access && access === node.type && context[plainName(access.objectType) ?? ''];
+      return source ? this.writtenMembers({ node: source.type, context: source.context }) : [{ node, context }];
     }
     if (ts.isParenthesizedTypeNode(node) || (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword)) {
       return this.writtenMembers({ node: node.type, context });
@@ -476,27 +492,57 @@ export class TypeResolver {
   private mappedPropertyResolver(property: ts.Symbol, mappedTypeNode: ts.MappedTypeNode): TypeResolver | undefined {
     const { typeChecker } = this.current;
     const declaration = this.getOneOrigDeclaration(property);
-    if (!declaration || !(ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration) || ts.isParameter(declaration)) || !declaration.type) {
+    if (!declaration || !isMemberDeclaration(declaration)) {
       return undefined;
     }
     const mapped = typeChecker.getTypeOfSymbolAtLocation(property, mappedTypeNode);
-    if (this.keepsWrittenType(declaration.type, mapped)) {
+    if (!ts.isParameter(declaration) && keepsMember(mappedTypeNode) && this.keepsWrittenType(declaration.type, mapped)) {
       return new TypeResolver(declaration.type, this.current, declaration);
     }
-    const access = mappedAccess(mappedTypeNode);
-    const source = access && this.context[plainName(access.objectType) ?? ''];
-    const sourceProperty = source?.argument && typeChecker.getPropertyOfType(source.argument, property.name);
-    if (!sourceProperty) {
+    const member = this.writtenProperty(property.name, declaration, mapped, mappedTypeNode);
+    return member && this.mappedMemberResolver(member, mapped, mappedTypeNode, declaration);
+  }
+
+  /** The type that a property has in `T`, as its declaration writes it. Undefined when it could also come from somewhere else. */
+  private writtenProperty(propertyName: string, declaration: MemberDeclaration, mapped: ts.Type, mappedTypeNode: ts.MappedTypeNode): WrittenType | undefined {
+    const { typeChecker } = this.current;
+    const sourceName = plainName(mappedAccess(mappedTypeNode)?.objectType);
+    const source = sourceName === undefined ? undefined : this.context[sourceName];
+    if (sourceName === undefined || !source) {
       return undefined;
     }
-    const owner = this.writtenMembers({ node: source.type, context: source.context }).find(
-      ({ node }) => node === declaration.parent || (ts.isTypeReferenceNode(node) && this.getModelTypeDeclarations(node.typeName).some(owner => owner === declaration.parent)),
-    );
-    // A property from elsewhere, such as a base, is only readable when it uses no type parameter.
-    const member = { node: declaration.type, context: owner ? this.contextOf(owner) : {} };
-    // The source can be a mapped type itself, which gives the property another type.
-    const isAsWritten = this.keepsWrittenType(member.node, typeChecker.getTypeOfSymbolAtLocation(sourceProperty, mappedTypeNode), member.context);
-    return isAsWritten ? this.mappedMemberResolver(member, mapped, mappedTypeNode, declaration) : undefined;
+    const typeOfProperty = (type: ts.Type) => {
+      const property = typeChecker.getPropertyOfType(type, propertyName);
+      return property && typeChecker.getTypeOfSymbolAtLocation(property, mappedTypeNode);
+    };
+    const typeOfMember = ({ node, context }: WrittenType) => this.instantiate(typeChecker.getTypeFromTypeNode(node), context);
+
+    const members = this.writtenMembers({ node: source.type, context: source.context });
+    if (members.some(({ node }) => isSynthetic(node))) {
+      return undefined;
+    }
+    let owners = members.filter(member => {
+      const property = typeChecker.getPropertyOfType(typeOfMember(member), propertyName);
+      return property && (property.declarations?.includes(declaration) || this.getOneOrigDeclaration(property) === declaration);
+    });
+    if (owners.length > 1) {
+      const mappedType = typeChecker.getTypeFromTypeNode(mappedTypeNode);
+      owners = owners.filter(owner => typeOfProperty(this.instantiate(mappedType, { ...this.context, [sourceName]: { ...source, argument: typeOfMember(owner) } })) === mapped);
+    }
+    if (owners.length !== 1) {
+      return undefined;
+    }
+
+    const [owner] = owners;
+    const parent = ts.isParameter(declaration) ? declaration.parent.parent : declaration.parent;
+    const declarations = ts.isTypeReferenceNode(owner.node) ? this.getModelTypeDeclarations(owner.node.typeName) : [];
+    if (owner.node !== parent && !declarations.some(node => ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node))) {
+      return undefined;
+    }
+    // An inherited property is only readable when it uses no type parameter.
+    const context = owner.node === parent || declarations.some(node => node === parent) ? this.contextOf(owner) : {};
+    const type = typeOfProperty(typeOfMember(owner));
+    return type && this.keepsWrittenType(declaration.type, type, context) ? { node: declaration.type, context } : undefined;
   }
 
   /**
@@ -504,7 +550,7 @@ export class TypeResolver {
    * It reads the member itself when the mapping leaves it alone, or the mapping around the member, as in `T[K] | null`.
    */
   private mappedMemberResolver({ node, context }: WrittenType, mapped: ts.Type, mappedTypeNode: ts.MappedTypeNode, parentNode: ts.Node): TypeResolver | undefined {
-    if (isSynthetic(node) || isSynthetic(mappedTypeNode)) {
+    if (isSynthetic(node) || isSynthetic(mappedTypeNode) || !keepsMember(mappedTypeNode)) {
       return undefined;
     }
     if (this.keepsWrittenType(node, mapped, context)) {
@@ -1860,8 +1906,8 @@ function isDottedName(node: ts.Expression): node is ts.EntityNameExpression {
 }
 
 /** The name of a type that is written as one word. */
-function plainName(node: ts.TypeNode): string | undefined {
-  return ts.isTypeReferenceNode(node) && !node.typeArguments && ts.isIdentifier(node.typeName) ? node.typeName.text : undefined;
+function plainName(node: ts.TypeNode | undefined): string | undefined {
+  return node && ts.isTypeReferenceNode(node) && !node.typeArguments && ts.isIdentifier(node.typeName) ? node.typeName.text : undefined;
 }
 
 /** The name under which a context binds what `T[K]` stands for. */
@@ -1871,15 +1917,43 @@ function memberAccess({ objectType, indexType }: ts.IndexedAccessTypeNode): stri
   return object && index && `${object}[${index}]`;
 }
 
-/** The `T[K]` in `{ [K in keyof T]: T[K] | null }`, or undefined when the mapping does more than add to a union or make an array. */
-function mappedAccess({ type, typeParameter }: ts.MappedTypeNode): ts.IndexedAccessTypeNode | undefined {
+function isMemberDeclaration(node: ts.Declaration): node is MemberDeclaration {
+  return (ts.isPropertySignature(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node)) && !!node.type;
+}
+
+function usesName(node: ts.Node, name: string): boolean {
+  return (ts.isIdentifier(node) && node.text === name) || !!ts.forEachChild(node, child => usesName(child, name));
+}
+
+function isNullish(node: ts.TypeNode): boolean {
+  return node.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isLiteralTypeNode(node) && node.literal.kind === ts.SyntaxKind.NullKeyword);
+}
+
+/** Whether a mapped type can leave a member as it is. `{ [K in keyof T]: string }` can't, even when the member is a string. */
+function keepsMember({ type, typeParameter }: ts.MappedTypeNode): boolean {
+  const keeps = (node: ts.TypeNode): boolean => {
+    if (ts.isParenthesizedTypeNode(node)) {
+      return keeps(node.type);
+    }
+    if (ts.isUnionTypeNode(node)) {
+      return node.types.every(member => isNullish(member) || keeps(member));
+    }
+    if (ts.isConditionalTypeNode(node)) {
+      return keeps(node.trueType) || keeps(node.falseType);
+    }
+    return usesName(node, typeParameter.name.text);
+  };
+  return !!type && keeps(type);
+}
+
+/** The `T[K]` in `{ [K in keyof T]: T[K] | null }`, or undefined when the mapping does more than add null or undefined, or make an array. */
+function mappedAccess({ type, typeParameter, nameType }: ts.MappedTypeNode): ts.IndexedAccessTypeNode | undefined {
   const key = typeParameter.name.text;
-  const usesKey = (node: ts.Node): boolean => (ts.isIdentifier(node) && node.text === key) || !!ts.forEachChild(node, usesKey);
   const find = (node: ts.TypeNode): ts.IndexedAccessTypeNode | undefined => {
     if (ts.isIndexedAccessTypeNode(node)) {
       return plainName(node.objectType) && plainName(node.indexType) === key ? node : undefined;
     }
-    if (ts.isParenthesizedTypeNode(node) || ts.isTypeOperatorNode(node)) {
+    if (ts.isParenthesizedTypeNode(node) || (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword)) {
       return find(node.type);
     }
     if (ts.isArrayTypeNode(node)) {
@@ -1889,10 +1963,10 @@ function mappedAccess({ type, typeParameter }: ts.MappedTypeNode): ts.IndexedAcc
       return find(node.typeArguments[0]);
     }
     if (ts.isUnionTypeNode(node)) {
-      const members = node.types.filter(usesKey);
+      const members = node.types.filter(member => !isNullish(member));
       return members.length === 1 ? find(members[0]) : undefined;
     }
     return undefined;
   };
-  return type && find(type);
+  return type && !nameType ? find(type) : undefined;
 }
