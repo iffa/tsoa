@@ -3,6 +3,7 @@ import isISO8601 from 'validator/lib/isISO8601.js';
 import { assertNever } from '../utils/assertNever';
 import { patternRegExp } from '../utils/patternRegExp';
 import { AdditionalProps } from './additionalProps';
+import { BranchMemo, maskPath, moveErrors } from './branchMemo';
 import { RefRecursionGuard } from './refRecursionGuard';
 import { TsoaRoute, isDefaultForAdditionalPropertiesAllowed } from './tsoa-route';
 import { Tsoa } from '../metadataGeneration/tsoa';
@@ -148,15 +149,85 @@ function schemaReachesRef(models: TsoaRoute.Models, schema: TsoaRoute.PropertySc
     return schema.ref === target || canReachRef(models, schema.ref, target, visited);
   }
 
-  const children: Array<TsoaRoute.PropertySchema | boolean | undefined> = [
+  return childSchemasOf(schema).some(child => schemaReachesRef(models, child, target, visited));
+}
+
+function childSchemasOf(schema: TsoaRoute.PropertySchema): Array<TsoaRoute.PropertySchema | boolean | undefined> {
+  return [
     schema.array,
     schema.additionalProperties,
     ...(schema.subSchemas || []),
     ...Object.values(schema.nestedProperties || {}),
     ...(schema.tuple ? [...schema.tuple.items, schema.tuple.rest] : []),
   ];
+}
 
-  return children.some(child => schemaReachesRef(models, child, target, visited));
+/**
+ * Whether validating a ref can branch: it reaches an intersection, or a union with a member that validates the inside
+ * of an object or array. Cached per model set. Only these refs are worth remembering outcomes for.
+ */
+const branchingRefs = new WeakMap<object, Map<string, boolean>>();
+
+function isBranchingRef(models: TsoaRoute.Models, ref: string): boolean {
+  let known = branchingRefs.get(models);
+
+  if (!known) {
+    known = new Map();
+    branchingRefs.set(models, known);
+  }
+
+  let branching = known.get(ref);
+  if (branching === undefined) {
+    branching = canBranch(models, { ref }, new Set());
+    known.set(ref, branching);
+  }
+  return branching;
+}
+
+function canBranch(models: TsoaRoute.Models, schema: TsoaRoute.PropertySchema | boolean | undefined, visited: Set<string>): boolean {
+  if (!schema || typeof schema === 'boolean') {
+    return false;
+  }
+
+  if (schema.dataType === 'intersection' || (schema.dataType === 'union' && schema.subSchemas?.some(member => validatesContainer(models, member, new Set())))) {
+    return true;
+  }
+
+  if (!schema.ref) {
+    return childSchemasOf(schema).some(child => canBranch(models, child, visited));
+  }
+
+  const model = models[schema.ref];
+  if (visited.has(schema.ref) || !model || model.dataType === 'refEnum') {
+    return false;
+  }
+  visited.add(schema.ref);
+
+  const schemas = model.dataType === 'refAlias' ? [model.type] : [...Object.values(model.properties), model.additionalProperties];
+  return schemas.some(child => canBranch(models, child, visited));
+}
+
+function validatesContainer(models: TsoaRoute.Models, schema: TsoaRoute.PropertySchema, visited: Set<string>): boolean {
+  if (schema.ref) {
+    const model = models[schema.ref];
+    if (visited.has(schema.ref) || !model) {
+      return false;
+    }
+    visited.add(schema.ref);
+    return model.dataType === 'refObject' || (model.dataType === 'refAlias' && validatesContainer(models, model.type, visited));
+  }
+
+  switch (schema.dataType) {
+    case 'array':
+    case 'tuple':
+    case 'nestedObjectLiteral':
+    case 'intersection':
+      return true;
+    case 'union':
+      return !!schema.subSchemas?.some(member => validatesContainer(models, member, visited));
+    default:
+      return false;
+  }
 }
 
 /** Strict ISO 8601 also covers forms such as `2021-W22-3` that Date reads as an invalid date. */
@@ -187,13 +258,19 @@ function hasDuplicateItems(items: unknown[]): boolean {
   return false;
 }
 
-export class ValidationService {
-  private readonly unionDiscriminators = new WeakMap<TsoaRoute.PropertySchema, { name: string; members: Map<string | number | boolean | null, TsoaRoute.PropertySchema> } | null>();
+interface UnionTraits {
+  discriminator: { name: string; members: Map<string | number | boolean | null, TsoaRoute.PropertySchema> } | undefined;
+  /** Whether a member can branch again, which is when branches repeat each other's work. */
+  nestsBranches: boolean;
+}
 
+export class ValidationService {
   constructor(
     private readonly models: TsoaRoute.Models,
     private readonly config: AdditionalProps,
     private readonly refRecursionGuard = new RefRecursionGuard(),
+    private readonly branchMemo = new BranchMemo(),
+    private readonly unionTraits = new WeakMap<TsoaRoute.PropertySchema, UnionTraits>(),
   ) {}
 
   public ValidateParam(property: TsoaRoute.PropertySchema, rawValue: any, name = '', fieldErrors: FieldErrors, isBodyParam: boolean, parent = '') {
@@ -202,7 +279,8 @@ export class ValidationService {
     if (value === undefined && property.dataType !== 'undefined') {
       // If there's either default value or datatype is union with undefined valid, we can just set it and move to validation
       if (property.default !== undefined || (property.dataType === 'union' && property.subSchemas?.some(p => p.dataType === 'undefined'))) {
-        value = property.default;
+        // Every use needs its own node in the snapshot, and an object default belongs to the schema.
+        value = this.branchMemo.active ? this.deepClone(property.default) : property.default;
       } else if (property.required) {
         // If value can be typed as undefined, there's no need to check mandatoriness here.
         let message = `'${name}' is required`;
@@ -263,6 +341,14 @@ export class ValidationService {
         return this.validateNestedObjectLiteral(name, value, fieldErrors, isBodyParam, property.nestedProperties, property.additionalProperties, parent);
       default:
         if (property.ref) {
+          if (this.branchMemo.active && typeof value === 'object' && value !== null && isBranchingRef(this.models, property.ref)) {
+            this.branchMemo.visits++;
+            // The recursion guard rejects some refs under a ref in progress that it would accept elsewhere.
+            if (this.branchMemo.recording && !this.refRecursionGuard.isActive(value)) {
+              return this.validateRefOnce(property.ref, name, value, fieldErrors, isBodyParam, parent);
+            }
+          }
+
           const modelDefinition = this.models[property.ref];
 
           // Only a model that can reach itself is able to recurse, so the guard below is
@@ -286,27 +372,87 @@ export class ValidationService {
     }
   }
 
+  /** Validates a node of the snapshot against a ref, or repeats what that gave the first time. */
+  private validateRefOnce(ref: string, name: string, value: object, fieldErrors: FieldErrors, isBodyParam: boolean, parent: string): unknown {
+    const path = parent + name;
+    const outcomes = this.branchMemo.outcomesOf(ref, this.config.noImplicitAdditionalProperties);
+    let outcome = outcomes.get(value);
+
+    // Coercion validates an object again as the only item of an array, under another path.
+    const at = !outcome || outcome.failures === 0 || outcome.errors.has(path) ? path : maskPath(path);
+    let errors = outcome?.errors.get(at);
+    if (!outcome || (!errors && outcome.failures > 0)) {
+      errors = {};
+      const start = failures;
+      const { visits } = this.branchMemo;
+      const validated = this.validateUnguardedRef(ref, at, value, errors, isBodyParam);
+      outcome ??= { value: validated, failures: failures - start, errors: new Map() };
+      failures = start;
+      if (outcome.failures > 0) {
+        outcome.errors.set(at, errors);
+      }
+      // Without a nested visit there is little work to save, and a large body has many such values.
+      if (this.branchMemo.visits > visits) {
+        outcomes.set(value, outcome);
+      }
+    }
+    if (!errors || outcome.failures === 0) {
+      return outcome.value;
+    }
+    if (at !== path) {
+      errors = moveErrors(errors, at, path);
+    }
+    // A field that has failed already doesn't count as a new failure, which can change the outcome.
+    if (Object.keys(errors).some(field => Object.hasOwn(fieldErrors, field))) {
+      return this.validateUnguardedRef(ref, path, value, fieldErrors, isBodyParam);
+    }
+    Object.assign(fieldErrors, errors);
+    failures += outcome.failures;
+    return outcome.value;
+  }
+
+  /** Validates a value that no ref in progress holds, so the recursion guard always lets it in. */
+  private validateUnguardedRef(ref: string, path: string, value: object, fieldErrors: FieldErrors, isBodyParam: boolean): unknown {
+    const isRecursive = isRecursiveRef(this.models, ref);
+    if (isRecursive) {
+      this.refRecursionGuard.enter(value, ref);
+    }
+    try {
+      return this.validateModel({ name: path, value, modelDefinition: this.models[ref], fieldErrors, isBodyParam });
+    } finally {
+      if (isRecursive) {
+        this.refRecursionGuard.leave(value, ref);
+      }
+    }
+  }
+
+  /** Forgets the values of an earlier validation. One that overflows the stack can't always clean up after itself. */
+  public reset(): void {
+    this.branchMemo.close();
+  }
+
   public hasCorrectJsType(value: any, type: 'object' | 'boolean' | 'number' | 'string', isBodyParam: boolean) {
     return !isBodyParam || this.config.bodyCoercion || typeof value === type;
   }
 
   public validateNestedObjectLiteral(
     name: string,
-    value: any,
+    input: any,
     fieldErrors: FieldErrors,
     isBodyParam: boolean,
     nestedProperties: { [name: string]: TsoaRoute.PropertySchema } | undefined,
     additionalProperties: TsoaRoute.PropertySchema | boolean | undefined,
     parent: string,
   ) {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
       addFieldError(fieldErrors, parent + name, {
         message: `invalid object`,
-        value,
+        value: input,
       });
       return;
     }
 
+    const value = this.writable(input);
     const start = failures;
 
     if (!nestedProperties) {
@@ -758,7 +904,7 @@ export class ValidationService {
     const unionValidators = property.validators && Object.keys(property.validators).length > 0 ? property.validators : undefined;
     const withUnionValidators = (subSchema: TsoaRoute.PropertySchema) => (unionValidators ? { ...subSchema, validators: { ...unionValidators, ...subSchema.validators } } : subSchema);
 
-    const discriminator = this.getUnionDiscriminator(property);
+    const { discriminator, nestsBranches } = this.getUnionTraits(property);
     if (discriminator && value !== null && typeof value === 'object' && !Array.isArray(value)) {
       // Every member requires the tag, so the tag alone decides the member, or the error.
       const tag = Object.hasOwn(value, discriminator.name) ? value[discriminator.name] : undefined;
@@ -772,14 +918,27 @@ export class ValidationService {
         const coerced = this.validateEnum(discriminator.name, tag, fieldErrors, [...discriminator.members.keys()], parent + name + '.', isBodyParam);
         selected = coerced === undefined ? undefined : discriminator.members.get(coerced);
       }
-      return selected && this.ValidateParam(withUnionValidators(selected), this.cloneForBranch(value), name, fieldErrors, isBodyParam, parent);
+      if (!selected || this.branchMemo.active || !nestsBranches) {
+        return selected && this.ValidateParam(withUnionValidators(selected), this.cloneForBranch(value), name, fieldErrors, isBodyParam, parent);
+      }
+      return this.validateSnapshot(withUnionValidators(selected), value, name, fieldErrors, isBodyParam, parent);
+    }
+
+    if (nestsBranches && !this.branchMemo.active && typeof value === 'object' && value !== null) {
+      return this.validateSnapshot(property, value, name, fieldErrors, isBodyParam, parent);
     }
 
     const subFieldErrors: FieldErrors[] = [];
-    const propertyCount = this.countRetainedProperties(value, value);
     let best: { value: any; retained: number } | undefined;
 
+    const { visits } = this.branchMemo;
+
     for (const subSchema of property.subSchemas) {
+      // The members from here on may meet the nested branches that an earlier one validated.
+      if (this.branchMemo.visits > visits) {
+        this.branchMemo.recording = true;
+      }
+
       const subFieldError: FieldErrors = {};
 
       // Clean value if it's not undefined or use undefined directly if it's undefined.
@@ -799,7 +958,7 @@ export class ValidationService {
       // may order narrowest first, and matching that one silently drops the properties only
       // the wider member declares.
       const retained = this.countRetainedProperties(value, cleanValue);
-      if (retained === propertyCount) {
+      if (retained === this.countRetainedProperties(value, value)) {
         return cleanValue;
       }
       if (!best || retained > best.retained) {
@@ -815,11 +974,17 @@ export class ValidationService {
     return;
   }
 
-  private getUnionDiscriminator(property: TsoaRoute.PropertySchema) {
-    const cached = this.unionDiscriminators.get(property);
-    if (cached !== undefined) {
-      return cached;
+  private getUnionTraits(property: TsoaRoute.PropertySchema): UnionTraits {
+    let traits = this.unionTraits.get(property);
+    if (!traits) {
+      const nestsBranches = !!property.subSchemas?.some(member => (member.ref ? isBranchingRef(this.models, member.ref) : canBranch(this.models, member, new Set())));
+      traits = { discriminator: this.findUnionDiscriminator(property), nestsBranches };
+      this.unionTraits.set(property, traits);
     }
+    return traits;
+  }
+
+  private findUnionDiscriminator(property: TsoaRoute.PropertySchema): UnionTraits['discriminator'] {
     const schemas = property.subSchemas || [];
     const properties = schemas.map(schema => this.getUnionMemberProperties(schema));
     const first = properties[0];
@@ -836,14 +1001,11 @@ export class ValidationService {
           return true;
         });
         if (tagsEveryMember) {
-          const discriminator = { name, members };
-          this.unionDiscriminators.set(property, discriminator);
-          return discriminator;
+          return { name, members };
         }
       }
     }
-    this.unionDiscriminators.set(property, null);
-    return null;
+    return undefined;
   }
 
   private getUnionMemberProperties(schema: TsoaRoute.PropertySchema): Record<string, TsoaRoute.PropertySchema> | undefined {
@@ -910,15 +1072,40 @@ export class ValidationService {
       return 0;
     }
 
-    return Object.entries(value).reduce((retained, [key, child]) => {
-      if (!Object.prototype.hasOwnProperty.call(cleanValue, key)) {
-        return retained;
+    const known = this.branchMemo.active ? this.branchMemo.getRetained(value, cleanValue) : undefined;
+    if (known !== undefined) {
+      return known;
+    }
+
+    let retained = 0;
+    for (const [key, child] of Object.entries(value)) {
+      if (Object.prototype.hasOwnProperty.call(cleanValue, key)) {
+        retained += 1 + this.countRetainedProperties(child, (cleanValue as Record<string, unknown>)[key]);
       }
-      return retained + 1 + this.countRetainedProperties(child, (cleanValue as Record<string, unknown>)[key]);
-    }, 0);
+    }
+    // Counting a few properties again is cheaper than remembering them.
+    if (this.branchMemo.active && retained > 16) {
+      this.branchMemo.setRetained(value, cleanValue, retained);
+    }
+    return retained;
   }
 
   public validateIntersection(name: string, value: any, fieldErrors: FieldErrors, isBodyParam: boolean, subSchemas: TsoaRoute.PropertySchema[] | undefined, parent = ''): any {
+    if (this.branchMemo.active || typeof value !== 'object' || value === null) {
+      return this.matchIntersection(name, value, value, fieldErrors, isBodyParam, subSchemas, parent);
+    }
+
+    const snapshot: unknown = this.cloneForBranch(value);
+    this.branchMemo.active = true;
+    try {
+      return this.matchIntersection(name, value, snapshot, fieldErrors, isBodyParam, subSchemas, parent);
+    } finally {
+      this.branchMemo.close();
+    }
+  }
+
+  /** `source` holds what `value` does. The branches read it, and the errors report `value`. */
+  private matchIntersection(name: string, value: any, source: any, fieldErrors: FieldErrors, isBodyParam: boolean, subSchemas: TsoaRoute.PropertySchema[] | undefined, parent: string): any {
     if (!subSchemas) {
       throw new Error(
         'internal tsoa error: ' +
@@ -927,6 +1114,8 @@ export class ValidationService {
       );
     }
 
+    // Every part and combination validates the value again.
+    this.branchMemo.recording = true;
     const subFieldErrors: FieldErrors[] = [];
     let cleanValues = {};
 
@@ -935,11 +1124,12 @@ export class ValidationService {
       const start = failures;
       const cleanValue = this.createChildValidationService({
         noImplicitAdditionalProperties: 'silently-remove-extras',
-      }).ValidateParam(subSchema, this.cloneForBranch(value), name, subFieldError, isBodyParam, parent);
+      }).ValidateParam(subSchema, this.cloneForBranch(source), name, subFieldError, isBodyParam, parent);
       failures = start;
       cleanValues = {
         ...cleanValues,
-        ...cleanValue,
+        // Coercion wraps an object in an array, which puts what is inside it at a second place in the result.
+        ...(Array.isArray(cleanValue) && !Array.isArray(source) ? this.deepClone(cleanValue) : cleanValue),
       };
       subFieldErrors.push(subFieldError);
     });
@@ -960,10 +1150,11 @@ export class ValidationService {
         noImplicitAdditionalProperties: 'ignore',
       }).validateModel({
         name,
-        value: this.cloneForBranch(value),
+        value: this.cloneForBranch(source),
         modelDefinition: schema,
         fieldErrors: requiredPropError,
         isBodyParam,
+        parent,
       });
       failures = start;
       return requiredPropError;
@@ -1092,7 +1283,8 @@ export class ValidationService {
   }
 
   public validateModel(input: { name: string; value: any; modelDefinition: TsoaRoute.ModelSchema; fieldErrors: FieldErrors; isBodyParam: boolean; parent?: string }): any {
-    const { name, value, modelDefinition, fieldErrors, isBodyParam, parent = '' } = input;
+    const { name, modelDefinition, fieldErrors, isBodyParam, parent = '' } = input;
+    let { value } = input;
     const start = failures;
 
     if (modelDefinition) {
@@ -1114,6 +1306,7 @@ export class ValidationService {
         return;
       }
 
+      value = this.writable(value);
       const properties = modelDefinition.properties || {};
       const keysOnPropertiesModelDefinition = propertyNamesOf(properties);
 
@@ -1198,11 +1391,38 @@ export class ValidationService {
    * @returns New ValidationService instance
    */
   private createChildValidationService(overrides: Partial<AdditionalProps> = {}): ValidationService {
-    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard);
+    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard, this.branchMemo, this.unionTraits);
+  }
+
+  /** Validates a copy of the value that all branches below read and never write to. */
+  private validateSnapshot(schema: TsoaRoute.PropertySchema, value: object, name: string, fieldErrors: FieldErrors, isBodyParam: boolean, parent: string): unknown {
+    const snapshot = this.cloneForBranch(value);
+    this.branchMemo.active = true;
+    try {
+      const result: unknown = this.ValidateParam(schema, snapshot, name, fieldErrors, isBodyParam, parent);
+      const path = parent + name;
+      if (schema.dataType === 'union' && Object.hasOwn(fieldErrors, path) && fieldErrors[path].value === snapshot) {
+        fieldErrors[path].value = value;
+      }
+      return result;
+    } finally {
+      this.branchMemo.close();
+    }
+  }
+
+  /** The object that a validator may change: a shallow copy of a node of the snapshot, or the value itself outside of one. */
+  private writable<T extends object>(value: T): T {
+    if (!this.branchMemo.active) {
+      return value;
+    }
+    return value instanceof Date || value instanceof RegExp || Buffer.isBuffer(value) ? this.deepClone(value) : { ...value };
   }
 
   /** Clones a value for a union or intersection branch, so the recursion guard still recognizes the value it copies. */
   private cloneForBranch<T>(value: T): T {
+    if (this.branchMemo.active) {
+      return value;
+    }
     const clone = this.deepClone(value);
     this.refRecursionGuard.registerBranchClone(clone, value);
     return clone;

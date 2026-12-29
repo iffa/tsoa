@@ -14,6 +14,11 @@ export class RefRecursionGuard {
     }
   }
 
+  /** Whether the value is being validated against any ref. */
+  public isActive(value: unknown): boolean {
+    return this.refsInProgress.has(this.sourceOf(value));
+  }
+
   public enter(value: unknown, ref: string): boolean {
     const source = this.sourceOf(value);
     const activeRefs = this.refsInProgress.get(source) ?? new Set<string>();
