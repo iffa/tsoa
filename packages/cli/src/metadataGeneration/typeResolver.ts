@@ -1178,7 +1178,7 @@ export class TypeResolver {
       ...(extensions.length && { extensions }),
     };
 
-    referenceType.properties = referenceType.properties.concat(properties);
+    referenceType.properties = dropMiddleRepeats(referenceType.properties.concat(properties));
 
     return referenceType;
   }
@@ -1554,6 +1554,20 @@ export class TypeResolver {
     }
     return undefined;
   }
+}
+
+/**
+ * Every path to a shared base repeats its properties, so stacked diamonds would double the list per layer.
+ * Schemas place a name at its first property and describe it by its last, so those two repeats stay.
+ */
+function dropMiddleRepeats(properties: Tsoa.Property[]): Tsoa.Property[] {
+  const lastIndex = new Map(properties.map((property, index) => [property, index]));
+  const seen = new Set<Tsoa.Property>();
+  return properties.filter((property, index) => {
+    const isFirst = !seen.has(property);
+    seen.add(property);
+    return isFirst || lastIndex.get(property) === index;
+  });
 }
 
 /** A property that two members of an intersection declare. A value has to match both types. */
