@@ -48,6 +48,8 @@ const checkedBuiltInNames = new Set(['Buffer', 'Readable', 'ReadonlyArray', 'Set
 
 export class TypeResolver {
   private childTypes?: ReadonlyMap<ts.Node, ts.Type>;
+  /** The members of the `T` that this mapped type reads. */
+  private mappedMembers?: WrittenType[];
 
   constructor(
     private readonly typeNode: ts.TypeNode,
@@ -499,7 +501,8 @@ export class TypeResolver {
     if (!ts.isParameter(declaration) && keepsMember(mappedTypeNode) && this.keepsWrittenType(declaration.type, mapped)) {
       return new TypeResolver(declaration.type, this.current, declaration);
     }
-    const member = this.writtenProperty(property.name, declaration, mapped, mappedTypeNode);
+    // Printing only loses the name of an alias.
+    const member = namesType(declaration.type) ? this.writtenProperty(property.name, declaration, mapped, mappedTypeNode) : undefined;
     return member && this.mappedMemberResolver(member, mapped, mappedTypeNode, declaration);
   }
 
@@ -517,7 +520,7 @@ export class TypeResolver {
     };
     const typeOfMember = ({ node, context }: WrittenType) => this.instantiate(typeChecker.getTypeFromTypeNode(node), context);
 
-    const members = this.writtenMembers({ node: source.type, context: source.context });
+    const members = (this.mappedMembers ??= this.writtenMembers({ node: source.type, context: source.context }));
     if (members.some(({ node }) => isSynthetic(node))) {
       return undefined;
     }
@@ -1923,6 +1926,10 @@ function isMemberDeclaration(node: ts.Declaration): node is MemberDeclaration {
 
 function usesName(node: ts.Node, name: string): boolean {
   return (ts.isIdentifier(node) && node.text === name) || !!ts.forEachChild(node, child => usesName(child, name));
+}
+
+function namesType(node: ts.Node): boolean {
+  return ts.isTypeReferenceNode(node) || !!ts.forEachChild(node, namesType);
 }
 
 function isNullish(node: ts.TypeNode): boolean {
