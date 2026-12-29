@@ -68,6 +68,34 @@ export abstract class AbstractRouteGenerator<Config extends ExtendedRoutesConfig
     return models;
   }
 
+  /**
+   * The models that request parameters can reach. Requests are validated against these. The rest
+   * describe responses, which only the spec needs. A `ref` counts wherever it is in a schema,
+   * because the runtime doesn't validate a value whose model is missing.
+   */
+  private buildRequestModels(parameters: TsoaRoute.ParameterSchema[]): TsoaRoute.Models {
+    const models = this.buildModels();
+    const reached = new Set<string>();
+
+    const visit = (value: unknown) => {
+      if (typeof value !== 'object' || value === null) {
+        return;
+      }
+      if ('ref' in value && typeof value.ref === 'string') {
+        reached.add(value.ref);
+      }
+      Object.values(value).forEach(child => visit(child));
+    };
+
+    visit(parameters);
+    // Models found on the way join the set and are visited too, each once.
+    for (const name of reached) {
+      visit(models[name]);
+    }
+
+    return Object.fromEntries(Object.entries(models).filter(([name]) => reached.has(name)));
+  }
+
   protected pathTransformer(path: string): string {
     return convertBracesPathParams(path);
   }
@@ -118,7 +146,6 @@ export abstract class AbstractRouteGenerator<Config extends ExtendedRoutesConfig
       }),
       environment: process.env,
       minimalSwaggerConfig: { noImplicitAdditionalProperties: this.options.noImplicitAdditionalProperties, bodyCoercion: this.options.bodyCoercion },
-      models: this.buildModels(),
       useFileUploads: this.metadata.controllers.some(controller =>
         controller.methods.some(
           method =>
@@ -141,6 +168,7 @@ export abstract class AbstractRouteGenerator<Config extends ExtendedRoutesConfig
     };
     return {
       ...context,
+      models: this.buildRequestModels(context.controllers.flatMap(controller => controller.actions.flatMap(action => Object.values(action.parameters)))),
       routes: context.controllers
         .flatMap(controller => controller.actions.map(action => ({ ...action, controllerName: controller.name })))
         .sort(
