@@ -39,6 +39,8 @@ describe('Validators of aliases inside mapped types', () => {
     ['a property of an object literal', 'nullableLiteral.text', orNull(text)],
     ['a property that becomes an array', 'listed.text', arrayOrNull(text)],
     ['a property that becomes required', 'present.text', orNull(text)],
+    ['a property that goes through infer', 'inferred.text', { type: 'string', minLength: 3 }],
+    ['a property that gets a type parameter', 'orDefault.text', { type: 'string', minLength: 3 }],
     ['a union of arrays', 'union', { anyOf: [arrayOf(text), arrayOf(whole)] }],
     ['an array of a type parameter', 'generic.partialArray', arrayOf(text)],
     ['an array of a type parameter that gets a null', 'generic.nullableArray', arrayOf(orNull(text))],

@@ -10,6 +10,8 @@ export type ListedOrNull<T> = { [K in keyof T]: Array<T[K]> | null };
 export type Present<T> = { [K in keyof T]-?: T[K] | null };
 export type Texts<T> = { [K in keyof T]: string };
 export type OrText<T> = { [K in keyof T]: T[K] | string };
+export type Inferred<T> = { [K in keyof T]: T[K] extends infer V ? V : never };
+export type Or<T, D = undefined> = { [K in keyof T]: T[K] | D };
 export type Lengths<T> = { [K in keyof T]: number };
 export type Swapped<T, U extends { [K in keyof T]: unknown }> = { [K in keyof T]: U[K] | null };
 export type AsNumber<T> = T extends ShortText[] ? number[] : never;
@@ -51,6 +53,8 @@ export interface MappedValidators {
   present: Present<{ text?: ShortText }>;
   union: Readonly<ShortText[] | WholeNumber[]>;
   classParameter: Partial<ContactClass>;
+  inferred: Inferred<Contact>;
+  orDefault: Or<Contact>;
   generic: GenericMaps<ShortText>;
 
   /** The rules of an alias don't belong to these. */

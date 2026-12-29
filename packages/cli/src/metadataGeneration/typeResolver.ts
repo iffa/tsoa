@@ -50,6 +50,10 @@ export class TypeResolver {
   private childTypes?: ReadonlyMap<ts.Node, ts.Type>;
   /** The members of the `T` that this mapped type reads. */
   private mappedMembers?: WrittenType[];
+  /** Those members by the array or tuple that each is mapped to. */
+  private mappedArrays?: Map<ts.Type | 'unknown', WrittenType[]>;
+  /** Those members that have a property, by its declaration. More than one is told apart by the type the property is mapped to. */
+  private mappedOwners?: Map<ts.Declaration, { all: WrittenType[]; byType?: Map<ts.Type | undefined, WrittenType[]> }>;
 
   constructor(
     private readonly typeNode: ts.TypeNode,
@@ -422,14 +426,15 @@ export class TypeResolver {
     }
     // The checker maps each member of a union. Members that map to the same type become one, whose elements can be either.
     const mapped = typeChecker.getTypeFromTypeNode(mappedTypeNode);
-    const matches = this.writtenMembers({ node: source.type, context: source.context }).filter(({ node, context }) => {
+    this.mappedArrays ??= groupBy<WrittenType, ts.Type | 'unknown'>(this.writtenMembers({ node: source.type, context: source.context }), ({ node, context }) => {
       if (isSynthetic(node)) {
-        return true;
+        return ['unknown'];
       }
       const argument = this.instantiate(typeChecker.getTypeFromTypeNode(node), context);
       const result = this.instantiate(mapped, { ...this.context, [name]: { ...source, argument } });
-      return result === type || (result.isUnion() && result.types.includes(type));
+      return result.isUnion() ? result.types : [result];
     });
+    const matches = [...(this.mappedArrays.get(type) ?? []), ...(this.mappedArrays.get('unknown') ?? [])];
     return matches.length === 1 ? { nodes: this.elementNodes(matches[0]), context: matches[0].context } : { nodes: [], context: {} };
   }
 
@@ -524,14 +529,19 @@ export class TypeResolver {
     if (members.some(({ node }) => isSynthetic(node))) {
       return undefined;
     }
-    let owners = members.filter(member => {
-      const property = typeChecker.getPropertyOfType(typeOfMember(member), propertyName);
-      return property && (property.declarations?.includes(declaration) || this.getOneOrigDeclaration(property) === declaration);
-    });
-    if (owners.length > 1) {
+    this.mappedOwners ??= new Map();
+    let candidates = this.mappedOwners.get(declaration);
+    if (!candidates) {
+      const all = members.filter(member => {
+        const property = typeChecker.getPropertyOfType(typeOfMember(member), propertyName);
+        return property && (property.declarations?.includes(declaration) || this.getOneOrigDeclaration(property) === declaration);
+      });
       const mappedType = typeChecker.getTypeFromTypeNode(mappedTypeNode);
-      owners = owners.filter(owner => typeOfProperty(this.instantiate(mappedType, { ...this.context, [sourceName]: { ...source, argument: typeOfMember(owner) } })) === mapped);
+      const resultOf = (owner: WrittenType) => typeOfProperty(this.instantiate(mappedType, { ...this.context, [sourceName]: { ...source, argument: typeOfMember(owner) } }));
+      candidates = { all, byType: all.length > 1 ? groupBy(all, owner => [resultOf(owner)]) : undefined };
+      this.mappedOwners.set(declaration, candidates);
     }
+    const owners = candidates.byType ? (candidates.byType.get(mapped) ?? []) : candidates.all;
     if (owners.length !== 1) {
       return undefined;
     }
@@ -1908,6 +1918,21 @@ function isDottedName(node: ts.Expression): node is ts.EntityNameExpression {
   return ts.isIdentifier(node) || (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name) && isDottedName(node.expression));
 }
 
+function groupBy<T, K>(items: T[], keysOf: (item: T) => readonly K[]): Map<K, T[]> {
+  const groups = new Map<K, T[]>();
+  for (const item of items) {
+    for (const key of keysOf(item)) {
+      const group = groups.get(key);
+      if (group) {
+        group.push(item);
+      } else {
+        groups.set(key, [item]);
+      }
+    }
+  }
+  return groups;
+}
+
 /** The name of a type that is written as one word. */
 function plainName(node: ts.TypeNode | undefined): string | undefined {
   return node && ts.isTypeReferenceNode(node) && !node.typeArguments && ts.isIdentifier(node.typeName) ? node.typeName.text : undefined;
@@ -1924,10 +1949,6 @@ function isMemberDeclaration(node: ts.Declaration): node is MemberDeclaration {
   return (ts.isPropertySignature(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node)) && !!node.type;
 }
 
-function usesName(node: ts.Node, name: string): boolean {
-  return (ts.isIdentifier(node) && node.text === name) || !!ts.forEachChild(node, child => usesName(child, name));
-}
-
 function namesType(node: ts.Node): boolean {
   return ts.isTypeReferenceNode(node) || !!ts.forEachChild(node, namesType);
 }
@@ -1937,20 +1958,21 @@ function isNullish(node: ts.TypeNode): boolean {
 }
 
 /** Whether a mapped type can leave a member as it is. `{ [K in keyof T]: string }` can't, even when the member is a string. */
-function keepsMember({ type, typeParameter }: ts.MappedTypeNode): boolean {
-  const keeps = (node: ts.TypeNode): boolean => {
+function keepsMember({ type }: ts.MappedTypeNode): boolean {
+  const givesOtherValues = (node: ts.TypeNode): boolean => {
     if (ts.isParenthesizedTypeNode(node)) {
-      return keeps(node.type);
+      return givesOtherValues(node.type);
     }
     if (ts.isUnionTypeNode(node)) {
-      return node.types.every(member => isNullish(member) || keeps(member));
+      return node.types.some(givesOtherValues);
     }
     if (ts.isConditionalTypeNode(node)) {
-      return keeps(node.trueType) || keeps(node.falseType);
+      return givesOtherValues(node.trueType) && givesOtherValues(node.falseType);
     }
-    return usesName(node, typeParameter.name.text);
+    const isWrittenOut = ts.isToken(node) || ts.isLiteralTypeNode(node) || ts.isTemplateLiteralTypeNode(node);
+    return isWrittenOut && !isNullish(node) && node.kind !== ts.SyntaxKind.NeverKeyword;
   };
-  return !!type && keeps(type);
+  return !!type && !givesOtherValues(type);
 }
 
 /** The `T[K]` in `{ [K in keyof T]: T[K] | null }`, or undefined when the mapping does more than add null or undefined, or make an array. */
