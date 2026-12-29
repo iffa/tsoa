@@ -874,6 +874,23 @@ describe('Recursive unions and intersections', () => {
     });
   });
 
+  it('gives every request its own copy of an object default', () => {
+    const service = new ValidationService(
+      {
+        Options: { dataType: 'refObject', properties: { tags: { dataType: 'array', array: { dataType: 'string' } } } },
+        Body: { dataType: 'refObject', properties: { options: { ref: 'Options', default: { tags: ['a'] } } } },
+      },
+      { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false },
+    );
+    const validate = () => service.ValidateParam({ ref: 'Body', required: true }, {}, 'body', {}, true) as { options: { tags: string[]; changed?: boolean } };
+
+    const first = validate();
+    first.options.tags.push('b');
+    first.options.changed = true;
+
+    expect(validate()).to.deep.equal({ options: { tags: ['a'] } });
+  });
+
   it('returns objects that neither the input, the schema nor another position holds', () => {
     const settings = { theme: { dark: true } };
     const service = new ValidationService(

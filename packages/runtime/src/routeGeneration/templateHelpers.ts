@@ -279,8 +279,8 @@ export class ValidationService {
     if (value === undefined && property.dataType !== 'undefined') {
       // If there's either default value or datatype is union with undefined valid, we can just set it and move to validation
       if (property.default !== undefined || (property.dataType === 'union' && property.subSchemas?.some(p => p.dataType === 'undefined'))) {
-        // Every use needs its own node in the snapshot, and an object default belongs to the schema.
-        value = this.branchMemo.active ? this.deepClone(property.default) : property.default;
+        // An object default belongs to the schema, and later requests get it too.
+        value = this.deepClone(property.default);
       } else if (property.required) {
         // If value can be typed as undefined, there's no need to check mandatoriness here.
         let message = `'${name}' is required`;
