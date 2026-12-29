@@ -999,30 +999,6 @@ describe('Work and results of unions, intersections and numbers', () => {
     expect(service.ValidateParam(union('1', 1), 1, 'body', {}, true)).to.equal('1');
   });
 
-  it('combines the parts of an intersection once', () => {
-    let lookups = 0;
-    const models = new Proxy<TsoaRoute.Models>(
-      {
-        A: { dataType: 'refObject', properties: { a: { dataType: 'string', required: true } }, additionalProperties: false },
-        B: { dataType: 'refObject', properties: { b: { dataType: 'string', required: true } }, additionalProperties: false },
-      },
-      {
-        get(target, name: string) {
-          lookups++;
-          return target[name];
-        },
-      },
-    );
-    const service = new ValidationService(models, config);
-    const schema: TsoaRoute.PropertySchema = { dataType: 'intersection', subSchemas: [{ ref: 'A' }, { ref: 'B' }] };
-    const validate = () => service.ValidateParam(schema, { a: '1', b: '2', c: '3' }, 'body', {}, true) as unknown;
-
-    expect(validate()).to.deep.equal({ a: '1', b: '2' });
-    lookups = 0;
-    expect(validate()).to.deep.equal({ a: '1', b: '2' });
-    expect(lookups).to.equal(2);
-  });
-
   it('reads a number like its text', () => {
     const service = new ValidationService({}, config);
     const validate = (dataType: 'integer' | 'double', value: unknown) => service.ValidateParam({ dataType }, value, 'body', {}, true) as unknown;

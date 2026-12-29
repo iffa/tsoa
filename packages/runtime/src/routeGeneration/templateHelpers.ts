@@ -253,7 +253,6 @@ export class ValidationService {
     private readonly refRecursionGuard = new RefRecursionGuard(),
     private readonly branchMemo = new BranchMemo(),
     private readonly unionTraits = new WeakMap<TsoaRoute.PropertySchema, UnionTraits>(),
-    private readonly intersectionSchemas = new WeakMap<TsoaRoute.PropertySchema[], TsoaRoute.RefObjectModelSchema[]>(),
   ) {}
 
   public ValidateParam(property: TsoaRoute.PropertySchema, rawValue: any, name = '', fieldErrors: FieldErrors, isBodyParam: boolean, parent = '') {
@@ -1146,11 +1145,7 @@ export class ValidationService {
       return;
     }
 
-    let schemas = this.intersectionSchemas.get(subSchemas);
-    if (!schemas) {
-      schemas = this.selfIntersectionCombinations(subSchemas.map(subSchema => this.toModelLike(subSchema)));
-      this.intersectionSchemas.set(subSchemas, schemas);
-    }
+    const schemas = this.selfIntersectionCombinations(subSchemas.map(subSchema => this.toModelLike(subSchema)));
 
     const getRequiredPropError = (schema: TsoaRoute.ModelSchema) => {
       const requiredPropError = {};
@@ -1401,7 +1396,7 @@ export class ValidationService {
    * @returns New ValidationService instance
    */
   private createChildValidationService(overrides: Partial<AdditionalProps> = {}): ValidationService {
-    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard, this.branchMemo, this.unionTraits, this.intersectionSchemas);
+    return new ValidationService(this.models, { ...this.config, ...overrides }, this.refRecursionGuard, this.branchMemo, this.unionTraits);
   }
 
   /** Validates against a union or intersection whose branches, at any depth, all read one copy of the value. */
