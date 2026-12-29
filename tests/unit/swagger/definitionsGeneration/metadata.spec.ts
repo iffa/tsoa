@@ -67,6 +67,7 @@ describe('Metadata generation', () => {
       'extension',
       'deprecatedMethod',
       'summaryMethod',
+      'stackedJsDocMethod',
       'oauthAndAPIkeySecurity',
       'returnAnyType',
       'returnAliasedVoidType',
@@ -356,6 +357,16 @@ describe('Metadata generation', () => {
       }
 
       expect(method.summary).to.equal('simple summary');
+    });
+
+    it('should read the description and tags from the last of two stacked JSDoc blocks', () => {
+      const method = controller.methods.find(m => m.name === 'stackedJsDocMethod');
+      if (!method) {
+        throw new Error('Method stackedJsDocMethod not defined!');
+      }
+
+      expect(method.description).to.equal('New text');
+      expect(method.summary).to.equal('New summary');
     });
   });
 

@@ -1,5 +1,5 @@
 import { Body, BodyProp, Get, Header, Path, Post, Query, Request, Route, Res, TsoaResponse, Deprecated, Queries, RequestProp, FormField } from '@iffa/tsoa-runtime';
-import { EnumNumberValue, FormTestModel, Gender, ParameterTestModel } from '../testModel';
+import { EnumNumberValue, FormTestModel, Gender, JsDocQueriesModel, ParameterTestModel } from '../testModel';
 
 @Route('ParameterTest')
 export class ParameterController {
@@ -399,6 +399,11 @@ export class ParameterController {
     @Deprecated() @Query('deprecatedSetting') deprecatedSetting = false,
     /** @deprecated */ @Query('anotherDeprecatedSetting') anotherDeprecatedSetting = false,
   ): Promise<void> {
+    //
+  }
+
+  @Get('JsDocQueries')
+  public async getJsDocQueries(@Queries() _queryParams: JsDocQueriesModel): Promise<void> {
     //
   }
 

@@ -490,7 +490,10 @@ export class SpecGenerator3 extends SpecGenerator {
     }
 
     const parameterType = this.getSwaggerType(source.type);
-    if (parameterType.format) {
+    if (source.format) {
+      // OpenAPI leaves `format` open, so a tag may name one outside DataFormat, such as `email`.
+      parameter.schema.format = source.format as Swagger.DataFormat;
+    } else if (parameterType.format) {
       parameter.schema.format = this.throwIfNotDataFormat(parameterType.format);
     }
 

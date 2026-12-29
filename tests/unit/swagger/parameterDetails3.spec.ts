@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import 'mocha';
 import { MetadataGenerator } from '@iffa/tsoa-cli/metadataGeneration/metadataGenerator';
 import { SpecGenerator3 } from '@iffa/tsoa-cli/swagger/specGenerator3';
+import { SpecGenerator31 } from '@iffa/tsoa-cli/swagger/specGenerator31';
 import { Swagger } from '@iffa/tsoa-runtime';
 import { getDefaultOptions } from '../../fixtures/defaultOptions';
 import { ExtendedSpecConfig } from '@iffa/tsoa-cli/cli';
@@ -56,6 +57,42 @@ describe('Parameter generation for OpenAPI 3.0.0', () => {
           },
           `for spec ${forSpec(currentSpec)}`,
         );
+      });
+    });
+  });
+
+  [
+    { version: '3.0', spec: specDefault.spec, nullableString: { type: 'string', nullable: true } },
+    { version: '3.1', spec: new SpecGenerator31(metadata, { ...defaultOptions, specVersion: 3.1 }).GetSpec(), nullableString: { type: ['string', 'null'] } },
+  ].forEach(({ version, spec, nullableString }) => {
+    describe(`JSDoc on @Queries() properties in OpenAPI ${version}`, () => {
+      const parameter = (name: string) => {
+        const found = spec.paths['/ParameterTest/JsDocQueries'].get!.parameters!.find(candidate => candidate.name === name);
+        if (!found) {
+          throw new Error(`Query parameter ${name} not defined!`);
+        }
+        return found as Swagger.Parameter3;
+      };
+
+      it('writes @format to the schema, over the format of the type', () => {
+        expect(parameter('endsAfter').schema).to.deep.include({ type: 'string', format: 'date-time' });
+        expect(parameter('nullableEndsAfter').schema).to.deep.include({ ...nullableString, format: 'date-time' });
+        expect(parameter('ratio').schema).to.deep.include({ type: 'number', format: 'float' });
+        expect(parameter('plainNumber').schema).to.deep.include({ type: 'number', format: 'double' });
+      });
+
+      it('keeps a $ref schema a plain reference', () => {
+        expect(parameter('gender').schema).to.deep.equal({ $ref: '#/components/schemas/Gender' });
+      });
+
+      it('reads the description and tags from the last of two stacked JSDoc blocks', () => {
+        expect(parameter('stacked').description).to.equal('New text');
+        expect(parameter('stacked').schema.maxLength).to.equal(20);
+      });
+
+      it('leaves the text of a block tag out of the description', () => {
+        expect(parameter('remarked').description).to.equal('Public text');
+        expect(parameter('remarked').schema.format).to.equal('password');
       });
     });
   });
