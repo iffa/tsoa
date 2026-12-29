@@ -23,4 +23,4 @@ The `upstream` remote points at lukeautry/tsoa. Find the last sync in `git log -
 
 ## Contributing
 
-Read `docs/CONTRIBUTING.md` before adding tests or cutting a release. Issues and PRs for this fork go to [iffa/tsoa](https://github.com/iffa/tsoa), and PR descriptions follow `docs/PULL_REQUEST_TEMPLATE.md`.
+Read `docs/CONTRIBUTING.md` before adding tests or cutting a release. Issues and PRs for this fork go to [iffa/tsoa](https://github.com/iffa/tsoa).

@@ -70,7 +70,3 @@ Check out the [guides](https://tsoa-community.github.io/docs/getting-started)
 See example controllers in [the tests](tests/fixtures/controllers)
 
 See example models in [the tests](tests/fixtures/testModel.ts)
-
-## Contributing
-
-To contribute (via a PR), please first see the [Contributing Guide](https://github.com/iffa/tsoa/tree/master/docs/CONTRIBUTING.md)
