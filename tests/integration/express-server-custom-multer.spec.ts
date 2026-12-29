@@ -5,7 +5,7 @@ import 'mocha';
 import { resolve } from 'path';
 import { app } from '../fixtures/express/server';
 
-import { verifyFileUploadRequest } from './utils';
+import { verifyFileUploadRequest, verifyRequest } from './utils';
 
 const basePath = '/v1';
 const __dirname = import.meta.dirname;
@@ -48,6 +48,16 @@ describe('Express Server With custom multer', () => {
           expect(res.body.message).to.match(/Unexpected .*field/);
         },
         500,
+      );
+    });
+
+    it('runs middlewares before it reads the upload', () => {
+      // The upload itself is invalid, and multer would report that.
+      return verifyRequest(
+        app,
+        (_err, res) => expect(res.body).to.equal('stopped'),
+        request => request.post(basePath + '/UploadMiddlewareTest').attach('wrongAttributeName', resolve(__dirname, '../package.json')),
+        403,
       );
     });
 

@@ -55,6 +55,8 @@ export function RegisterRoutes(app: Router) {
             {{#if security.length}}
             authenticateMiddleware({{json security}}),
             {{/if}}
+            ...fetchMiddlewares<RequestHandler>({{controllerName}}),
+            ...fetchMiddlewares<RequestHandler>({{controllerName}}.prototype.{{name}}),
             {{#if uploadFile}}
             upload.fields([
                 {{#each uploadFileName}}
@@ -67,8 +69,6 @@ export function RegisterRoutes(app: Router) {
                 {{/each}}
             ]),
             {{/if}}
-            ...fetchMiddlewares<RequestHandler>({{controllerName}}),
-            ...fetchMiddlewares<RequestHandler>({{controllerName}}.prototype.{{name}}),
             templateService.createHandler({{controllerName}}, '{{name}}', {{successStatus}}, {{{jsonString parameters}}}),
         );
     {{/each}}
