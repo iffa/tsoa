@@ -1,5 +1,5 @@
 import type { Token, InterfaceDeclaration, ClassDeclaration, PropertyDeclaration, ParameterDeclaration, ConstructorDeclaration, TypeElement, ClassElement, PropertySignature } from 'typescript';
-import { NodeFlags, NodeBuilderFlags, SyntaxKind, isInterfaceDeclaration, isPropertyDeclaration, isConstructorDeclaration, isPropertySignature } from 'typescript';
+import { NodeFlags, NodeBuilderFlags, SyntaxKind, isInterfaceDeclaration, isPropertyDeclaration, isConstructorDeclaration, isPrivateIdentifier, isPropertySignature } from 'typescript';
 import { Tsoa } from '@iffa/tsoa-runtime';
 
 import { Transformer } from './transformer';
@@ -30,7 +30,14 @@ export class PropertyTransformer extends Transformer {
 
     const properties: Array<PropertyDeclaration | ParameterDeclaration> = [];
     for (const member of node.members) {
-      if (!isIgnored(member) && isPropertyDeclaration(member) && !this.hasStaticModifier(member) && this.hasPublicModifier(member) && resolver.getPropertyName(member) !== undefined) {
+      if (
+        !isIgnored(member) &&
+        isPropertyDeclaration(member) &&
+        !isPrivateIdentifier(member.name) &&
+        !this.hasStaticModifier(member) &&
+        this.hasPublicModifier(member) &&
+        resolver.getPropertyName(member) !== undefined
+      ) {
         properties.push(member);
       }
     }
