@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import 'mocha';
-import { ExpressTemplateService, TsoaRoute, ValidateError, FieldErrors, ValidationService } from '@iffa/tsoa-runtime';
+import { TsoaRoute, ValidateError, FieldErrors, ValidationService } from '@iffa/tsoa-runtime';
 import { TypeAliasModel1, TypeAliasModel2 } from '../../fixtures/testModel';
 
 it('ValidateError should be an instanceof ValidateError', () => {
@@ -915,26 +915,18 @@ describe('Recursive unions and intersections', () => {
     expect(input).to.deep.equal({ data: { rows: [1] }, child: { data: { rows: [2] } } });
   });
 
-  it('validates a request on its own after an earlier one ran out of stack', () => {
-    const service = new ExpressTemplateService(
+  it('validates a value on its own after an earlier one ran out of stack', () => {
+    const service = new ValidationService(
       { ...models, Note: { dataType: 'refObject', properties: { data: { dataType: 'any' }, child: { dataType: 'union', subSchemas: [{ ref: 'Note' }, { ref: 'Leaf' }] } } } },
       { noImplicitAdditionalProperties: 'ignore', bodyCoercion: false },
     );
-    const args: Record<string, TsoaRoute.ParameterSchema> = { body: { in: 'body', name: 'body', required: true, dataType: 'union', subSchemas: [{ ref: 'Note' }, { ref: 'Leaf' }] } };
-    const body = { data: { rows: [1] } };
-    const validate = () => service.getValidatedArgs({ args, request: { body } as never, response: {} as never });
+    const validate = (value: object) => service.ValidateParam({ dataType: 'union', subSchemas: [{ ref: 'Note' }, { ref: 'Leaf' }] }, value, 'body', {}, true) as unknown;
+    const note = { data: { rows: [1] } };
 
-    // The depth at which a real overflow hits the cleanup depends on what V8 has compiled, so the cleanup is made to fail.
-    const memo = service['validationService']['branchMemo'];
-    memo.close = () => {
-      throw new RangeError('Maximum call stack size exceeded');
-    };
-    expect(validate).to.throw(RangeError);
-    Reflect.deleteProperty(memo, 'close');
+    expect(() => validate(nest(20_000, note, child => ({ child })))).to.throw(RangeError);
 
-    const [note] = validate() as [typeof body];
-    expect(note).to.deep.equal(body);
-    expect(note.data).not.to.equal(body.data);
-    expect(memo.active).to.equal(false);
+    const validated = validate(note) as typeof note;
+    expect(validated).to.deep.equal(note);
+    expect(validated.data).not.to.equal(note.data);
   });
 });
