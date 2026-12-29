@@ -20,6 +20,7 @@ export { MissingCredentialsError, failureToReport, isAnonymousFallback } from '.
 export * from './routeGeneration/tsoa-route';
 export * from './routeGeneration/lazyModels';
 export * from './utils/assertNever';
+export * from './utils/patternRegExp';
 export * from './swagger/swagger';
 export * from './config';
 export * from './routeGeneration/additionalProps';

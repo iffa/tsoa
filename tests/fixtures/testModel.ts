@@ -842,6 +842,18 @@ export class JsDocQueriesModel {
   /** @format date-time */
   public gender?: Gender;
   /**
+   * @title Title text
+   * @extension {"x-key-1": "value-1"}
+   */
+  public titled?: string;
+  /** @title Title text */
+  public titledUnion?: string | number | null;
+  /**
+   * @title Title text
+   * @extension {"x-key-1": "value-1"}
+   */
+  public titledGender?: Gender;
+  /**
    * Old text
    * @maxLength 10
    */

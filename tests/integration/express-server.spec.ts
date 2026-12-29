@@ -1553,6 +1553,19 @@ describe('Express Server', () => {
       });
     });
 
+    it('parses and validates hidden query parameters', async () => {
+      await verifyGetRequest(app, basePath + '/ParameterTest/HiddenQueries', (_err, res) => {
+        expect(res.body).to.deep.equal({ defaulted: 'default' });
+      });
+      await verifyGetRequest(app, basePath + '/ParameterTest/HiddenQueries?defaulted=sent&optional=2', (_err, res) => {
+        expect(res.body).to.deep.equal({ defaulted: 'sent', optional: 2 });
+      });
+      const reject = (_err: unknown, res: { body: { fields?: object } }) => {
+        expect(res.body.fields).to.have.keys('optional');
+      };
+      await verifyGetRequest(app, basePath + '/ParameterTest/HiddenQueries?optional=x', reject, 400);
+    });
+
     it('parses queries parameters', () => {
       return verifyGetRequest(app, basePath + '/ParameterTest/Queries?firstname=Tony&lastname=Stark&age=45&weight=82.1&human=true&gender=MALE&nicknames=Ironman&nicknames=Iron Man', (_err, res) => {
         const model = res.body as ParameterTestModel;

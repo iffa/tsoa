@@ -56,6 +56,61 @@ export abstract class SpecGenerator {
     return this.getSwaggerType(type);
   }
 
+  /**
+   * The models to describe: all of them except the ones only `@Hidden` methods and parameters use.
+   * The metadata keeps those, because hidden routes are still generated and validated.
+   */
+  protected getDocumentedReferenceTypes(): Tsoa.ReferenceType[] {
+    const hidden: Tsoa.Type[] = [];
+    const visible: Tsoa.Type[] = [];
+    for (const method of this.metadata.controllers.flatMap(controller => controller.methods)) {
+      const target = method.isHidden ? hidden : visible;
+      target.push(method.type, ...method.responses.flatMap(({ schema, headers }) => [schema, headers]).filter(type => type !== undefined));
+      for (const parameter of method.parameters) {
+        (parameter.isHidden ? hidden : target).push(parameter.type);
+      }
+    }
+
+    const referenceTypes = Object.values(this.metadata.referenceTypeMap);
+    const usedByHidden = this.collectReferenceNames(hidden);
+    const documented = this.collectReferenceNames([...visible, ...referenceTypes.filter(({ refName }) => !usedByHidden.has(refName))]);
+    return referenceTypes.filter(({ refName }) => documented.has(refName));
+  }
+
+  /** The names of the models that `types` use, directly or through other types. */
+  private collectReferenceNames(types: Tsoa.Type[]): Set<string> {
+    const names = new Set<string>();
+    const visit = (type: Tsoa.Type): void => {
+      if (type.dataType === 'refObject' || type.dataType === 'refEnum' || type.dataType === 'refAlias') {
+        if (names.has(type.refName)) {
+          return;
+        }
+        names.add(type.refName);
+        type = this.metadata.referenceTypeMap[type.refName] ?? type;
+      }
+
+      if (type.dataType === 'refObject' || type.dataType === 'nestedObjectLiteral') {
+        type.properties.forEach(property => visit(property.type));
+        if (type.additionalProperties) {
+          visit(type.additionalProperties);
+        }
+      } else if (type.dataType === 'refAlias') {
+        visit(type.type);
+      } else if (type.dataType === 'array') {
+        visit(type.elementType);
+      } else if (type.dataType === 'union' || type.dataType === 'intersection') {
+        type.types.forEach(visit);
+      } else if (type.dataType === 'tuple') {
+        type.types.forEach(visit);
+        if (type.restType) {
+          visit(type.restType);
+        }
+      }
+    };
+    types.forEach(visit);
+    return names;
+  }
+
   protected buildOperationIdTemplate(inlineTemplate: string) {
     handlebars.registerHelper('titleCase', (value: string) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : value));
     handlebars.registerHelper('replace', (subject: string, searchValue: string, withValue = '') => (subject ? subject.replace(searchValue, withValue) : subject));
@@ -271,6 +326,7 @@ export abstract class SpecGenerator {
       parameterName: property.name,
       example: [property.example as any],
       description: property.description,
+      extensions: property.extensions,
       format: property.format,
       in: 'query',
       name: property.name,
@@ -279,6 +335,7 @@ export abstract class SpecGenerator {
       default: property.default,
       validators: property.validators,
       deprecated: property.deprecated,
+      title: property.title,
     };
   }
 

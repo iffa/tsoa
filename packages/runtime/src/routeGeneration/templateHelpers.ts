@@ -1,7 +1,7 @@
 import isInt from 'validator/lib/isInt.js';
 import isISO8601 from 'validator/lib/isISO8601.js';
-import matches from 'validator/lib/matches.js';
 import { assertNever } from '../utils/assertNever';
+import { patternRegExp } from '../utils/patternRegExp';
 import { AdditionalProps } from './additionalProps';
 import { RefRecursionGuard } from './refRecursionGuard';
 import { TsoaRoute, isDefaultForAdditionalPropertiesAllowed } from './tsoa-route';
@@ -601,7 +601,7 @@ export class ValidationService {
       }
     }
     if (validators.pattern && validators.pattern.value) {
-      if (!matches(String(stringValue), validators.pattern.value)) {
+      if (!patternRegExp(validators.pattern.value).test(String(stringValue))) {
         addFieldError(fieldErrors, parent + name, {
           message: validators.pattern.errorMsg || `Not match in '${validators.pattern.value}'`,
           value,

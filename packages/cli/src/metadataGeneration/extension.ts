@@ -54,6 +54,11 @@ export function getExtensionsFromJSDocComments(comments: string[]): Tsoa.Extensi
   return extensions;
 }
 
+/** The extensions of two declarations of one model. The first declaration wins a key that both set, as for a title. */
+export function mergeExtensions(first: Tsoa.Extension[] = [], second: Tsoa.Extension[] = []): Tsoa.Extension[] {
+  return [...first, ...second.filter(extension => first.every(({ key }) => key !== extension.key))];
+}
+
 function assertValidExtensionKey(key: string): asserts key is `x-${string}` {
   if (!key.startsWith('x-')) {
     throw new Error('Extensions must begin with "x-" to be valid. Please see the following link for more information: https://swagger.io/docs/specification/openapi-extensions/');

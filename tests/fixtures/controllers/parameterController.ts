@@ -1,4 +1,4 @@
-import { Body, BodyProp, Get, Header, Path, Post, Query, Request, Route, Res, TsoaResponse, Deprecated, Queries, RequestProp, FormField } from '@iffa/tsoa-runtime';
+import { Body, BodyProp, Get, Header, Path, Post, Query, Request, Route, Res, TsoaResponse, Deprecated, Queries, RequestProp, FormField, Hidden } from '@iffa/tsoa-runtime';
 import { EnumNumberValue, FormTestModel, Gender, JsDocQueriesModel, ParameterTestModel } from '../testModel';
 
 @Route('ParameterTest')
@@ -405,6 +405,11 @@ export class ParameterController {
   @Get('JsDocQueries')
   public async getJsDocQueries(@Queries() _queryParams: JsDocQueriesModel): Promise<void> {
     //
+  }
+
+  @Get('HiddenQueries')
+  public async getHiddenQueries(@Hidden() @Query() defaulted = 'default', @Hidden() @Query() optional?: number): Promise<{ defaulted: string; optional?: number }> {
+    return { defaulted, optional };
   }
 
   @Post('Inline1')

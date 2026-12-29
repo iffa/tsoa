@@ -1,4 +1,4 @@
-import { Tsoa } from '@iffa/tsoa-runtime';
+import { Tsoa, patternRegExp } from '@iffa/tsoa-runtime';
 import * as ts from 'typescript';
 import isISO8601 from 'validator/lib/isISO8601.js';
 import { GenerateMetadataError } from './../metadataGeneration/exceptions';
@@ -215,7 +215,7 @@ function parsePattern(comment: string | undefined, tag: ts.Node): { errorMsg?: s
 
   const pattern = splitPattern(comment.trim());
   try {
-    new RegExp(pattern.value);
+    patternRegExp(pattern.value);
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw new GenerateMetadataError(`Invalid @pattern ${JSON.stringify(pattern.value)}. ${error.message}`, tag);

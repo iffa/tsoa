@@ -5,6 +5,7 @@ import { Tsoa } from '@iffa/tsoa-runtime';
 import { Transformer } from './transformer';
 import { isExistJSDocTag } from '../../utils/jsDocUtils';
 import { TypeResolver } from '../typeResolver';
+import { mergeExtensions } from '../extension';
 
 export class EnumTransformer extends Transformer {
   public static mergeMany(many: Tsoa.RefEnumType[]): Tsoa.RefEnumType {
@@ -29,6 +30,7 @@ export class EnumTransformer extends Transformer {
 
     const example = first.example ?? second.example;
     const title = first.title || second.title;
+    const extensions = mergeExtensions(first.extensions, second.extensions);
 
     return {
       dataType: 'refEnum',
@@ -39,6 +41,7 @@ export class EnumTransformer extends Transformer {
       deprecated,
       example,
       ...(title && { title }),
+      ...(extensions.length && { extensions }),
     };
   }
 
@@ -60,6 +63,7 @@ export class EnumTransformer extends Transformer {
     const enums = declaration.members.map(e => resolver.current.typeChecker.getConstantValue(e)).filter(isNotUndefined);
     const enumVarnames = declaration.members.map(e => e.name.getText()).filter(isNotUndefined);
     const title = resolver.getNodeTitle(declaration);
+    const extensions = resolver.getNodeExtension(declaration);
 
     return {
       dataType: 'refEnum',
@@ -70,6 +74,7 @@ export class EnumTransformer extends Transformer {
       refName: enumName,
       deprecated: isExistJSDocTag(declaration, tag => tag.tagName.text === 'deprecated'),
       ...(title && { title }),
+      ...(extensions.length && { extensions }),
     };
   }
 

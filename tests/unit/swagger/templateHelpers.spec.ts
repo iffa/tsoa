@@ -1142,6 +1142,14 @@ describe('ValidationService', () => {
       expect(result).to.equal(undefined);
       expect(error[name].message).to.equal(`Not match in 'a-z'`);
     });
+
+    it('reads patterns in unicode mode, and without it when they need that', () => {
+      const service = new ValidationService({}, { noImplicitAdditionalProperties: 'ignore', bodyCoercion: true });
+      const validate = (value: string, pattern: string) => service.validateString('name', value, {}, { pattern: { value: pattern } });
+      expect(validate('Äijö', '^\\p{L}+$')).to.equal('Äijö');
+      expect(validate('a!', '^\\p{L}+$')).to.equal(undefined);
+      expect(validate('a-b', '^a\\-b$')).to.equal('a-b');
+    });
   });
 
   describe('Date validate', () => {
