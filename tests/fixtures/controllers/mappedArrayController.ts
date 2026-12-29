@@ -11,6 +11,15 @@ export interface MappedBox<T> {
 export type Nullable<T> = { [K in keyof T]: T[K] | null };
 export type DeepPartial<T> = { [K in keyof T]?: DeepPartial<T[K]> };
 
+/**
+ * @format email
+ * @minLength 3
+ */
+export type MappedEmail = string;
+/** @isInt */
+export type MappedInt = number;
+export type MappedEmails = MappedEmail[];
+
 export interface MappedArrays {
   argument: MappedBox<Partial<string[]>>;
   partial: Partial<string[]>;
@@ -27,6 +36,12 @@ export interface MappedArrays {
   readonlyTuple: Readonly<[string, number]>;
   nullableTuple: Nullable<[string, number]>;
   restTuple: Readonly<[string, ...number[]]>;
+  emptyTuple: Readonly<[]>;
+  emails: Partial<MappedEmail[]>;
+  aliasedEmails: Partial<MappedEmails>;
+  emailObjects: Partial<Array<{ email: MappedEmail }>>;
+  emailTuple: Partial<[MappedEmail, MappedInt]>;
+  emailRestTuple: Readonly<[string, ...MappedEmail[]]>;
 }
 
 @Route('MappedArrays')

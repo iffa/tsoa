@@ -257,8 +257,7 @@ export class TypeResolver {
             enums: [null],
           };
         } else if (this.current.typeChecker.isArrayType(type) || this.current.typeChecker.isTupleType(type)) {
-          // The checker maps an array or a tuple element by element.
-          return this.printedResolver(type, mappedTypeNode).resolve();
+          return this.resolveMappedArray(type as ts.TypeReference, mappedTypeNode);
         } else if (this.hasFlag(type, ts.TypeFlags.Object)) {
           const typeProperties: ts.Symbol[] = type.getProperties();
           const properties: Tsoa.Property[] = typeProperties
@@ -394,6 +393,62 @@ export class TypeResolver {
     return this.resolveTypeReferenceNode(this.typeNode as ts.TypeReferenceNode, this.current, this.context, this.parentNode);
   }
 
+  /** The checker maps an array or a tuple element by element. An element it leaves alone keeps its written type, like a mapped property. */
+  private resolveMappedArray(type: ts.TypeReference, mappedTypeNode: ts.MappedTypeNode): Tsoa.Type {
+    const elementTypes = this.current.typeChecker.getTypeArguments(type);
+    const elements = this.mappedElements(mappedTypeNode);
+    const resolveWritten = (index: number): Tsoa.Type | undefined => {
+      const node = elements.length === elementTypes.length ? tupleElementNode(elements[index]) : undefined;
+      return node && this.keepsWrittenType(node, elementTypes[index]) ? new TypeResolver(node, this.current, mappedTypeNode).resolve() : undefined;
+    };
+
+    if (this.current.typeChecker.isArrayType(type)) {
+      const elementType = resolveWritten(0);
+      if (elementType) {
+        return { dataType: 'array', elementType };
+      }
+    }
+    const resolved = this.printedResolver(type, mappedTypeNode).resolve();
+    if (resolved.dataType === 'tuple') {
+      let position = 0;
+      elements.forEach((element, index) => {
+        const written = resolveWritten(index);
+        if (isRestTupleElement(element)) {
+          resolved.restType = written ?? resolved.restType;
+        } else {
+          resolved.types[position] = written ?? resolved.types[position];
+          position++;
+        }
+      });
+    }
+    return resolved;
+  }
+
+  /** The element nodes of the array or tuple that `{ [K in keyof T]: ... }` maps, or none when `T` is written another way. */
+  private mappedElements(mappedTypeNode: ts.MappedTypeNode): readonly ts.TypeNode[] {
+    const constraint = mappedTypeNode.typeParameter.constraint;
+    const source = constraint && ts.isTypeOperatorNode(constraint) && ts.isTypeReferenceNode(constraint.type) && ts.isIdentifier(constraint.type.typeName) ? constraint.type.typeName.text : undefined;
+    let node: ts.TypeNode | undefined = source === undefined ? undefined : this.context[source]?.type;
+    while (node && !isSynthetic(node)) {
+      if (ts.isArrayTypeNode(node)) {
+        return [node.elementType];
+      }
+      if (ts.isTupleTypeNode(node)) {
+        return node.elements;
+      }
+      if (ts.isParenthesizedTypeNode(node) || ts.isTypeOperatorNode(node)) {
+        node = node.type;
+      } else if (ts.isTypeReferenceNode(node) && node.typeArguments) {
+        return this.current.typeChecker.isArrayType(this.current.typeChecker.getTypeFromTypeNode(node)) && node.typeArguments.length === 1 ? node.typeArguments : [];
+      } else if (ts.isTypeReferenceNode(node)) {
+        node = this.getModelTypeDeclarations(node.typeName)?.find(ts.isTypeAliasDeclaration)?.type;
+      } else {
+        return [];
+      }
+    }
+    return [];
+  }
+
   /**
    * Whether a mapped property still has the type its declaration writes, apart from an added `undefined`.
    * The declared type then keeps what printing loses, such as an alias and its validators.
@@ -401,9 +456,10 @@ export class TypeResolver {
    */
   private keepsDeclaredType(declaration: ts.Declaration | undefined, mapped: ts.Type): declaration is (ts.PropertySignature | ts.PropertyDeclaration) & { type: ts.TypeNode } {
     const node = declaration && (ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration)) ? declaration.type : undefined;
-    if (!node) {
-      return false;
-    }
+    return node !== undefined && this.keepsWrittenType(node, mapped);
+  }
+
+  private keepsWrittenType(node: ts.TypeNode, mapped: ts.Type): boolean {
     const isName = ts.isTypeReferenceNode(node) && !node.typeArguments;
     if (!isName && !this.containsPrimitiveAlias(node)) {
       return false;
@@ -770,7 +826,7 @@ export class TypeResolver {
   }
 
   private printedResolver(type: ts.Type, parentNode: ts.Node | undefined, enclosingDeclaration?: ts.Node, flags = ts.NodeBuilderFlags.NoTruncation): TypeResolver {
-    const node = this.current.typeChecker.typeToTypeNode(type, enclosingDeclaration, flags)!;
+    const node = this.current.typeChecker.typeToTypeNode(type, enclosingDeclaration, flags | ts.NodeBuilderFlags.AllowEmptyTuple)!;
     return new TypeResolver(node, this.current, parentNode, this.context, type, enclosingDeclaration);
   }
 
